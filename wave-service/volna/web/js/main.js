@@ -7,6 +7,7 @@ import { trackSwipe } from "./gestures.js";
 import { setupLyricsScreen } from "./lyrics.js";
 import { setupOnboarding } from "./onboarding.js";
 import { Player } from "./player.js";
+import { setupRecap } from "./recap.js";
 import { renderHome } from "./views/home.js";
 import { renderAddArtist, renderImport } from "./views/imports.js";
 import { renderLibrary } from "./views/library.js";
@@ -48,7 +49,9 @@ const ctx = {
   applyInterface,
   openLyrics: () => lyricsScreen.open(),
   openOnboarding: () => onboarding.open(),
+  openRecap: (year) => recap.open(year),
 };
+const recap = setupRecap(document.getElementById("recap"), ctx);
 
 // --- вкладки и маршруты ---
 
@@ -105,6 +108,10 @@ function route() {
   } else if (section === "settings") {
     activeTab = "settings";
     cleanup = renderSettings(view, ctx, a || b);
+  } else if (section === "recap") {
+    activeTab = "home"; // ссылка на итоги: главная, а поверх — карточки
+    cleanup = renderHome(view, ctx);
+    recap.open(Number(a) || new Date().getFullYear());
   } else {
     activeTab = "home";
     cleanup = renderHome(view, ctx);

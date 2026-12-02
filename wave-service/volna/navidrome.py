@@ -272,10 +272,15 @@ class Navidrome:
     def set_rating(self, track_id: str, rating: int) -> None:
         self.call("setRating", id=track_id, rating=rating)
 
-    def create_playlist(self, name: str, track_ids: list[str]) -> Playlist:
+    def create_playlist(self, name: str, track_ids: list[str], playlist_id: str = "") -> Playlist:
+        """Новый плейлист, а с playlist_id — заменить треки в своём существующем."""
         ids = list(track_ids)
-        body = self.call("createPlaylist", name=name, songId=ids[: self.PAGE])
-        created = body.get("playlist") or {}
+        if playlist_id:
+            self.call("createPlaylist", playlistId=playlist_id, songId=ids[: self.PAGE])
+            created = {"id": playlist_id, "name": name}
+        else:
+            body = self.call("createPlaylist", name=name, songId=ids[: self.PAGE])
+            created = body.get("playlist") or {}
         if not created.get("id"):
             # старые сервера не возвращают созданный плейлист: ищем свежий с этим именем
             listed = self.call("getPlaylists").get("playlists", {}).get("playlist", [])

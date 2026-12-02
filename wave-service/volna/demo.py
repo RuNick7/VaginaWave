@@ -217,8 +217,9 @@ class DemoWorld:
         found = next((p for p in self.playlists if p.id == playlist_id), None)
         return replace(found, track_ids=list(found.track_ids)) if found else None
 
-    def create_playlist(self, name: str, track_ids: list[str]) -> Playlist:
-        playlist = Playlist(f"demo-pl-{len(self.playlists) + 1}", name, list(track_ids), changed=time.time())
+    def create_playlist(self, name: str, track_ids: list[str], playlist_id: str = "") -> Playlist:
+        playlist = Playlist(playlist_id or f"demo-pl-{len(self.playlists) + 1}", name, list(track_ids), changed=time.time())
+        self.playlists[:] = [p for p in self.playlists if p.id != playlist.id]
         self.playlists.append(playlist)
         return replace(playlist, track_ids=list(track_ids))
 

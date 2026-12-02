@@ -16,6 +16,7 @@
 | `/opt/volna/docker-compose.yml` | Контейнер VaginaWave, копия [`docker-compose.yml`](docker-compose.yml) |
 | `/opt/volna/wave-service/` | Код сервиса, из него собирается образ |
 | `/opt/volna/data/` | Настройки, сохранённый сервер, пароли вошедших пользователей, история волны каждого (`server-*.db`). Только эта папка и важна |
+| `/root/navidrome-stack/data/navidrome/` → `/navidrome` | База Navidrome, подключена только на чтение: из неё берётся история прослушиваний для итогов года (`NAVIDROME_DB`). Другой путь — `NAVIDROME_DATA` в `/opt/volna/.env` |
 
 Контейнер подключён к сети `navidrome-stack_default`, поэтому ходит к Navidrome и AudioMuse напрямую, а Caddy ходит к нему по имени `volna`. Наружу контейнер портов не открывает.
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import logging
+import sqlite3
 import threading
 import time
 from collections import Counter, defaultdict
@@ -30,6 +31,7 @@ from .config import ServerConfig, Settings, normalize_url
 from .devices import Devices
 from .engine import COMFORT_DAYS, Steer, WaveSession, build_mix, classify, redundant, register_playback, warm_start
 from .explo import Explo, source_of
+from .history import Listen, NavidromeHistory, event_listens
 from .imports import Importer
 from .lidarr import Lidarr, LidarrError
 from .onboarding import ONBOARDED_KEY, ArtistMap, artist_choices
@@ -37,6 +39,7 @@ from .library import LibraryIndex, track_json, tracks_label
 from .models import LibrarySnapshot, Media, Track
 from .popularity import TopTracks
 from .profile import TasteProfile, build_context_profile, build_profile
+from .recap import MIN_PLAYS, Recap, playlist_track_ids, recap_year, year_bounds
 from .services import Deps, NoSimilarity, build_deps, user_deps
 from .settings import ACTIVITIES, CHARACTERS, MOODS, WaveSettings
 from .shares import GUEST_BITRATE, Share, Shares
@@ -49,6 +52,7 @@ SETTINGS_KEY = "wave_settings"
 SERVER_KEY = "server"
 PREFS_KEY = "preferences"
 USERS_KEY = "users"  # кто входил: логин, пароль Navidrome и администратор ли он
+RECAP_PLAYLIST_KEY = "recap_playlist_{year}"  # id плейлиста «Мой год»: повторное сохранение его обновляет
 QUALITY = {"original": 0, "320": 320, "192": 192, "128": 128}
 DEFAULT_PREFS = {"quality": "original", "continue_after_end": True}
 OFFLINE_DAYS = 30  # прослушивания без сети старше этого считаем сегодняшними
@@ -560,6 +564,7 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None) -> Fa
     app.state.importer = importer
     app.state.lidarr = Lidarr(settings.lidarr_url, settings.lidarr_api_key) if settings.lidarr_url and settings.lidarr_api_key else None
     app.state.top_tracks = TopTracks(settings.lastfm_api_key) if settings.lastfm_api_key else None
+    history = app.state.history = NavidromeHistory(settings.navidrome_db) if settings.navidrome_db else None
     open_paths = {"/api/health", "/api/auth/login", "/api/auth/logout", "/api/auth/me"}
     shares = app.state.shares = Shares(rt.config)
     shared_lists: dict[str, SharedList] = {}
@@ -1466,6 +1471,66 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None) -> Fa
                 for s, c in by_source.items()
             },
         }
+
+    # --- итоги года ---
+
+    def listens_for(sp: Space, since: float, until: float) -> tuple[list[Listen], list[Listen] | None]:
+        """Прослушивания пользователя за период и (если есть база Navidrome) всех пользователей
+        с начала истории до конца периода — чтобы узнать, кто первым включил исполнителя."""
+        if history is not None and history.available() and sp.user:
+            try:
+                everyone = history.listens(0.0, until)
+            except sqlite3.Error:
+                log.exception("История Navidrome не читается: итоги только по VaginaWave")
+            else:
+                me = sp.user.casefold()
+                return [l for l in everyone if l.ts >= since and l.user.casefold() == me], everyone
+        index = index_or_503(sp)
+        mine = [l for l in event_listens(sp.store.events(since=since), index.songs, sp.user) if l.ts < until]
+        return mine, None
+
+    def recap_or_404(year: int) -> tuple[float, float]:
+        if not 2000 <= year <= time.localtime().tm_year:
+            raise HTTPException(404, "Итогов за этот год нет")
+        return year_bounds(year)
+
+    @app.get("/api/recap")
+    def recap_status(sp: Space = Depends(current_space)) -> dict:
+        """Звать ли на главной: в декабре — итоги уходящего года, в январе — прошедшего."""
+        year = recap_year()
+        if year is None:
+            return {"year": None}
+        mine, _ = listens_for(sp, *year_bounds(year))
+        return {"year": year, "plays": len(mine), "need": MIN_PLAYS, "enough": len(mine) >= MIN_PLAYS}
+
+    @app.get("/api/recap/{year}")
+    def recap(year: int, sp: Space = Depends(current_space)) -> dict:
+        mine, everyone = listens_for(sp, *recap_or_404(year))
+        try:
+            index = index_or_503(sp)  # обложки, лайки и треки для «Волна угадала»
+        except HTTPException:
+            index = None  # Navidrome не отвечает: итоги и без обложек из библиотеки
+        return Recap(year, sp.user, mine, everyone, sp.store.events(), index).build()
+
+    @app.post("/api/recap/{year}/playlist")
+    def recap_playlist(year: int, sp: Space = Depends(current_space)) -> dict:
+        """Плейлист «Мой год» в Navidrome: самые частые треки. Повторно — обновить тот же."""
+        mine, _ = listens_for(sp, *recap_or_404(year))
+        ids = playlist_track_ids(mine)
+        if not ids:
+            raise HTTPException(404, f"За {year} год прослушиваний нет")
+        index = index_or_503(sp)
+        key = RECAP_PLAYLIST_KEY.format(year=year)
+        known = sp.store.setting(key)
+        existing = known if known in index.playlists else ""
+        try:
+            playlist = sp.deps.library.create_playlist(f"Мой {year}", ids, playlist_id=existing)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(502, f"Navidrome не сохранил плейлист: {exc}") from exc
+        if playlist.id:
+            sp.store.put_setting(key, playlist.id)
+            index.add_playlist(playlist)
+        return {"id": playlist.id, "name": playlist.name, "count": len(ids), "updated": bool(existing)}
 
     # --- медиа и веб-плеер ---
 

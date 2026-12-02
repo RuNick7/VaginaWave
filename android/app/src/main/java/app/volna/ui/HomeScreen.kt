@@ -67,6 +67,7 @@ fun HomeScreen(nav: Navigator, onMore: (Track) -> Unit, onTune: () -> Unit) {
         val heroHeight = maxHeight
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp)) {
             item { Hero(state, nav, Modifier.height(heroHeight), onMore, onTune) }
+            item { RecapBanner(online) }
             when (val s = shelves.value) {
                 Load.Loading -> item { Loading() }
                 is Load.Failed -> item {

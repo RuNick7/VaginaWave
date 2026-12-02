@@ -5,7 +5,7 @@ import { empty, loading, shelf, waveSummary } from "../components.js";
 import { trackSwipe } from "../gestures.js";
 import { lyricsView } from "../lyrics.js";
 
-export function renderHome(root, { player, navigate, openWaveSheet, openTrackActions, openLyrics }) {
+export function renderHome(root, { player, navigate, openWaveSheet, openTrackActions, openLyrics, openRecap }) {
   const ring = h("span", { class: "wave__ring", "aria-hidden": "true" });
   const coverBox = h("span", { class: "wave__cover", "aria-hidden": "true" });
   const playIcon = icon("play", "wave__icon");
@@ -81,7 +81,21 @@ export function renderHome(root, { player, navigate, openWaveSheet, openTrackAct
     ),
   );
   const shelves = h("div", { class: "shelves" }, loading());
-  root.append(hero, shelves);
+  const recapSlot = h("div", {});
+  root.append(hero, recapSlot, shelves);
+
+  // в декабре и январе над полками — итоги года, если музыки для них хватает
+  get("/api/recap")
+    .then((r) => {
+      if (!r.year || !r.enough) return;
+      recapSlot.append(h("button", { class: "recap-banner", type: "button", onClick: () => openRecap(r.year) },
+        h("span", { class: "recap-banner__mark", "aria-hidden": "true" }, String(r.year)),
+        h("span", { class: "recap-banner__text" },
+          h("span", { class: "recap-banner__title" }, `Итоги ${r.year}`),
+          h("span", { class: "recap-banner__sub" }, "Ваш год в музыке: что, когда и сколько")),
+        icon("chevron")));
+    })
+    .catch(() => {});
 
   function render() {
     const t = player.track;

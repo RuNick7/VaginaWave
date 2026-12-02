@@ -246,6 +246,13 @@ class VolnaApi(val prefs: Prefs) {
     suspend fun createPlaylist(name: String, trackIds: List<String>): JSONObject =
         post("/api/playlists", JSONObject().put("name", name).put("track_ids", JSONArray(trackIds)))
 
+    // --- итоги года ---
+
+    /** Звать ли на главной: year — какие итоги (в декабре и январе), enough — хватает ли музыки. */
+    suspend fun recapStatus(): JSONObject = get("/api/recap")
+    suspend fun recap(year: Int): JSONObject = get("/api/recap/$year")
+    suspend fun saveRecapPlaylist(year: Int): JSONObject = post("/api/recap/$year/playlist")
+
     // --- ссылки на плейлисты ---
 
     suspend fun createShare(playlistId: String) = ShareLink.from(post("/api/playlist/${q(playlistId)}/share"))
