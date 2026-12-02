@@ -342,7 +342,8 @@ class LibraryIndex:
         }
 
     def add_playlist(self, playlist: Playlist) -> None:
-        """Новый плейлист сразу виден в коллекции, не дожидаясь синхронизации."""
+        """Новый или изменённый плейлист сразу виден в коллекции, не дожидаясь синхронизации."""
+        self.snapshot.playlists[:] = [p for p in self.snapshot.playlists if p.id != playlist.id]
         self.snapshot.playlists.append(playlist)
         self.playlists[playlist.id] = playlist
 

@@ -14,12 +14,15 @@ services:
       EXPLO_URL: http://explo:7288
       # пользователи ставят исполнителей на докачку дискографий (Lidarr + Soularr того же стека)
       LIDARR_URL: http://lidarr:8686
+      # итоги года: история прослушиваний из базы Navidrome, только чтение
+      NAVIDROME_DB: /navidrome/navidrome.db
     # логин Explo (EXPLO_USER, EXPLO_PASSWORD) и ключ Lidarr (LIDARR_API_KEY) — в /opt/volna/.env рядом, не в git
     env_file:
       - path: .env
         required: false
     volumes:
       - ./data:/data
+      - ${NAVIDROME_DATA:-/root/navidrome-stack/data/navidrome}:/navidrome:ro
     mem_limit: 1g
     logging:
       driver: json-file

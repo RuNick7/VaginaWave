@@ -71,6 +71,8 @@ import app.volna.ui.LyricsScreen
 import app.volna.ui.MixScreen
 import app.volna.ui.Onboarding
 import app.volna.ui.OnboardingScreen
+import app.volna.ui.Recap
+import app.volna.ui.RecapScreen
 import app.volna.ui.Navigator
 import app.volna.ui.Palette
 import app.volna.ui.QueueScreen
@@ -231,6 +233,7 @@ private fun VolnaRoot() {
             if (nav.current != Screen.Home && state.track != null) MiniPlayer { nav.go(Screen.Home) }
             TabBar(nav.tab) { nav.tab(it) }
         }
+        Recap.year?.let { year -> RecapScreen(year, nav) { Recap.year = null } } // поверх вкладок, под подсказками
         Toast(state.message, Modifier.align(Alignment.BottomCenter).padding(bottom = 150.dp))
     } }
 

@@ -82,6 +82,7 @@ class Settings:
     lidarr_url: str = ""  # Lidarr: пользователи ставят исполнителей на докачку дискографий
     lidarr_api_key: str = ""
     lastfm_api_key: str = ""  # популярные треки артиста по всему миру (Last.fm), а не по прослушиваниям здесь
+    navidrome_db: str = ""  # файл базы Navidrome (только чтение): история прослушиваний для итогов года
 
     @property
     def env_server(self) -> ServerConfig | None:
@@ -119,4 +120,5 @@ class Settings:
             lidarr_url=env("LIDARR_URL", "").rstrip("/"),
             lidarr_api_key=env("LIDARR_API_KEY", ""),
             lastfm_api_key=env("LASTFM_API_KEY", ""),
+            navidrome_db=env("NAVIDROME_DB", ""),
         )
