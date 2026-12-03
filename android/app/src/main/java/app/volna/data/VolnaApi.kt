@@ -253,6 +253,13 @@ class VolnaApi(val prefs: Prefs) {
     suspend fun recap(year: Int): JSONObject = get("/api/recap/$year")
     suspend fun saveRecapPlaylist(year: Int): JSONObject = post("/api/recap/$year/playlist")
 
+    // --- профили ---
+
+    suspend fun profiles(): JSONObject = get("/api/profiles")
+    /** user — логин или me; period — week, month, year или all. */
+    suspend fun profile(user: String, period: String): JSONObject = get("/api/profiles/${q(user)}?period=$period")
+    suspend fun putPrivacy(patch: JSONObject): JSONObject = put("/api/profile/privacy", patch)
+
     // --- ссылки на плейлисты ---
 
     suspend fun createShare(playlistId: String) = ShareLink.from(post("/api/playlist/${q(playlistId)}/share"))

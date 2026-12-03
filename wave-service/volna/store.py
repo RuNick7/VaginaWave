@@ -43,6 +43,22 @@ EVENT_COLUMNS = (
 CHUNK = 500
 
 
+def read_events(path: Path | str) -> list:
+    """События из чужой базы, только на чтение: для профиля другого пользователя, не заводя его пространство."""
+    if not Path(path).is_file():
+        return []
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
+    try:
+        existing = {row[1] for row in db.execute("PRAGMA table_info(events)")}
+        columns = [c for c in EVENT_COLUMNS if c in existing]
+        rows = db.execute(f"SELECT {', '.join(columns)} FROM events ORDER BY ts").fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        db.close()
+    return [Event(**{c: v for c, v in zip(columns, row) if v is not None or c == "cluster"}) for row in rows]
+
+
 @dataclass
 class Event:
     ts: float

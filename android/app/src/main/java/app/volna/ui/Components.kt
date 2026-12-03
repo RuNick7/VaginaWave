@@ -590,6 +590,7 @@ fun TabBar(active: String, onTab: (String) -> Unit) {
         Triple("home", "Главная", VIcons.Wave),
         Triple("search", "Поиск", VIcons.Search),
         Triple("library", "Коллекция", VIcons.Library),
+        Triple("profile", "Профиль", VIcons.Artist),
         Triple("settings", "Настройки", VIcons.Settings),
     )
     Column(Modifier.fillMaxWidth().background(Palette.Bg.copy(alpha = 0.94f))) {

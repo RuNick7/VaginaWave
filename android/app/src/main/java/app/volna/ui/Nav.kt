@@ -24,6 +24,7 @@ sealed interface Screen {
     data class Import(val url: String = "") : Screen // плейлист из Spotify или Apple Music по ссылке
     data object AddArtist : Screen // исполнитель из MusicBrainz на докачку через Lidarr
     data object Downloaded : Screen // скачанное для прослушивания без сети
+    data class Profile(val user: String? = null) : Screen // null — свой профиль (вкладка), иначе логин слушателя
 }
 
 private fun Screen.tab(): String? = when (this) {
@@ -31,6 +32,7 @@ private fun Screen.tab(): String? = when (this) {
     Screen.Search -> "search"
     Screen.Library -> "library"
     Screen.Settings -> "settings"
+    is Screen.Profile -> if (user == null) "profile" else null
     else -> null
 }
 
@@ -54,6 +56,7 @@ class Navigator {
             "search" -> Screen.Search
             "library" -> Screen.Library
             "settings" -> Screen.Settings
+            "profile" -> Screen.Profile()
             else -> Screen.Home
         },
     )

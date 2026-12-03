@@ -43,7 +43,8 @@ from .recap import MIN_PLAYS, Recap, playlist_track_ids, recap_year, year_bounds
 from .services import Deps, NoSimilarity, build_deps, user_deps
 from .settings import ACTIVITIES, CHARACTERS, MOODS, WaveSettings
 from .shares import GUEST_BITRATE, Share, Shares
-from .store import Event, Store
+from .stats import PERIODS, Stats
+from .store import Event, Store, read_events
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +54,8 @@ SERVER_KEY = "server"
 PREFS_KEY = "preferences"
 USERS_KEY = "users"  # кто входил: логин, пароль Navidrome и администратор ли он
 RECAP_PLAYLIST_KEY = "recap_playlist_{year}"  # id плейлиста «Мой год»: повторное сохранение его обновляет
+PROFILES_KEY = "profiles"  # приватность профилей: логин → что показывать другим
+DEFAULT_PRIVACY = {"visible": True, "now_playing": True, "hidden_artists": []}
 QUALITY = {"original": 0, "320": 320, "192": 192, "128": 128}
 DEFAULT_PREFS = {"quality": "original", "continue_after_end": True}
 OFFLINE_DAYS = 30  # прослушивания без сети старше этого считаем сегодняшними
@@ -160,6 +163,19 @@ class LoginForm(BaseModel):
     user: str
     password: str
     device: str = ""
+
+
+class HiddenArtist(BaseModel):
+    id: str = Field(min_length=1, max_length=200)
+    name: str = Field("", max_length=200)
+
+
+class PrivacyForm(BaseModel):
+    """Что из профиля видят другие; не переданное остаётся как было."""
+
+    visible: bool | None = None
+    now_playing: bool | None = None
+    hidden_artists: list[HiddenArtist] | None = Field(None, max_length=300)
 
 
 class ServerForm(BaseModel):
@@ -1531,6 +1547,166 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None) -> Fa
             sp.store.put_setting(key, playlist.id)
             index.add_playlist(playlist)
         return {"id": playlist.id, "name": playlist.name, "count": len(ids), "updated": bool(existing)}
+
+    # --- профили и статистика ---
+
+    def privacy(login: str) -> dict:
+        saved = (rt.config.setting(PROFILES_KEY) or {}).get(login.casefold(), {})
+        return {**DEFAULT_PRIVACY, **saved}
+
+    def accounts(sp: Space) -> list[tuple[str, str]]:
+        """Все аккаунты сервера: из базы Navidrome, а без неё — кто входил в VaginaWave."""
+        if history is not None and history.available():
+            try:
+                return history.users()
+            except sqlite3.Error:
+                log.exception("Аккаунты Navidrome не читаются")
+        known = {u["user"]: u["user"] for u in rt.users().values()}
+        if rt.server is not None:
+            known.setdefault(rt.server.navidrome_user, rt.server.navidrome_user)
+        known.setdefault(sp.user, sp.user or "Вы")  # без входа (дома, демо) — вы и есть основной аккаунт
+        return sorted(known.items())
+
+    def find_account(sp: Space, user: str) -> tuple[str, str]:
+        if user == "me" or user.casefold() == sp.user.casefold():
+            return next(((l, n) for l, n in accounts(sp) if l.casefold() == sp.user.casefold()), (sp.user, sp.user))
+        for login, name in accounts(sp):
+            if login.casefold() == user.casefold():
+                return login, name
+        raise HTTPException(404, "Такого слушателя нет")
+
+    def history_of(sp: Space, login: str) -> tuple[list[Listen], list[Listen] | None]:
+        """Вся история человека и, если есть база Navidrome, всех пользователей сервера."""
+        if history is not None and history.available() and login:
+            try:
+                everyone = history.everything()
+            except sqlite3.Error:
+                log.exception("История Navidrome не читается")
+            else:
+                key = login.casefold()
+                return [l for l in everyone if l.user.casefold() == key], everyone
+        if login.casefold() != sp.user.casefold():
+            return [], None
+        return event_listens(sp.store.events(), index_or_503(sp).songs, sp.user), None
+
+    def events_of(sp: Space, login: str) -> list[Event]:
+        """События VaginaWave человека: свои — из своего пространства, чужие — из его файла, только чтение."""
+        if login.casefold() == sp.user.casefold():
+            return sp.store.events()
+        server = rt.server
+        creds = rt.users().get(login.casefold())
+        if server is None:
+            return []
+        if login.casefold() == server.navidrome_user.casefold():
+            account = server
+        elif creds is not None:
+            account = replace(server, navidrome_user=creds["user"])
+        else:
+            return []  # в VaginaWave не входил: пропусков и волны у него нет
+        return read_events(settings.db_path.parent / f"server-{account.key}.db")
+
+    def now_playing(sp: Space, login: str, hidden: set[str]) -> dict | None:
+        """Что играет у человека прямо сейчас — по отчётам его устройств в VaginaWave."""
+        key = login.casefold()
+        target = rt.main if rt.server is None or key == rt.server.navidrome_user.casefold() else rt.spaces.get(key)
+        if target is None:
+            return None
+        playing = next((d for d in target.devices.others("") if d.get("playing")), None)
+        track = device_json(sp, playing)["track"] if playing else None
+        return None if track is None or track.get("artist_id") in hidden else track
+
+    def hidden_ids(p: dict) -> set[str]:
+        return {a["id"] for a in p.get("hidden_artists", [])}
+
+    @app.get("/api/profiles")
+    def profiles(q: str = "", sp: Space = Depends(current_space)) -> dict:
+        """Слушатели сервера для поиска: вы первым, дальше — кто слушал недавно."""
+        everyone: list[Listen] = []
+        if history is not None and history.available():
+            try:
+                everyone = history.everything()
+            except sqlite3.Error:
+                log.exception("История Navidrome не читается")
+        last: dict[str, float] = {}
+        week: Counter = Counter()
+        since = time.time() - 7 * 86400
+        for l in everyone:
+            last[l.user.casefold()] = l.ts
+            if l.ts >= since:
+                week[l.user.casefold()] += 1
+        me = sp.user.casefold()
+        logged_in = set(rt.users())
+        query = q.strip().casefold()
+        items = []
+        for login, name in accounts(sp):
+            key = login.casefold()
+            own = key == me
+            if not own and key not in last and key not in logged_in:
+                continue  # аккаунт есть, но им ни разу не слушали
+            if query and query not in key and query not in name.casefold():
+                continue
+            p = privacy(login)
+            hidden = not own and not p["visible"]
+            items.append({
+                "user": login, "name": name, "me": own, "hidden": hidden,
+                "now": None if hidden or (not own and not p["now_playing"]) else now_playing(sp, login, set() if own else hidden_ids(p)),
+                "last": None if hidden else last.get(key),
+                "week_plays": None if hidden else week.get(key, 0),
+            })
+        items.sort(key=lambda i: (not i["me"], i["hidden"], -(i["last"] or 0)))
+        return {"me": sp.user, "items": items}
+
+    @app.get("/api/profiles/{user}")
+    def profile(user: str, period: str = "month", sp: Space = Depends(current_space)) -> dict:
+        """Профиль и подробная статистика за неделю, месяц, год или всё время. user — логин или me."""
+        if period not in PERIODS:
+            raise HTTPException(422, "Период: week, month, year или all")
+        login, name = find_account(sp, user)
+        own = login.casefold() == sp.user.casefold()
+        p = privacy(login)
+        head = {"user": login, "name": name or "Вы", "me": own}
+        if not own and not p["visible"]:
+            return {**head, "hidden": True}
+        listens, everyone = history_of(sp, login)
+        hidden = set() if own else hidden_ids(p)
+        if hidden:
+            listens = [l for l in listens if l.artist_id not in hidden]
+        viewer = None
+        if not own and everyone is not None:
+            viewer = [l for l in everyone if l.user.casefold() == sp.user.casefold()]
+        try:
+            index = index_or_503(sp)
+        except HTTPException:
+            index = None
+        stats = Stats(login, listens, events_of(sp, login), index, everyone, viewer).build(period)
+        out = {**head, "hidden": False, **stats,
+               "now": now_playing(sp, login, hidden) if own or p["now_playing"] else None,
+               "recap_year": recap_year() if own else None}
+        if own:
+            out["privacy"] = p
+        return out
+
+    @app.get("/api/profile/privacy")
+    def get_privacy(sp: Space = Depends(current_space)) -> dict:
+        return privacy(sp.user)
+
+    @app.put("/api/profile/privacy")
+    def put_privacy(body: PrivacyForm, sp: Space = Depends(current_space)) -> dict:
+        """Скрыть профиль, «что сейчас играет» или отдельных исполнителей от других слушателей."""
+        key = sp.user.casefold()
+        with rt.lock:
+            saved = rt.config.setting(PROFILES_KEY) or {}
+            current = {**DEFAULT_PRIVACY, **saved.get(key, {})}
+            if body.visible is not None:
+                current["visible"] = body.visible
+            if body.now_playing is not None:
+                current["now_playing"] = body.now_playing
+            if body.hidden_artists is not None:
+                unique = {a.id: a.name for a in body.hidden_artists}
+                current["hidden_artists"] = [{"id": i, "name": n} for i, n in unique.items()]
+            saved[key] = current
+            rt.config.put_setting(PROFILES_KEY, saved)
+        return current
 
     # --- медиа и веб-плеер ---
 

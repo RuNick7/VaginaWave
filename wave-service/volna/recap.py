@@ -99,8 +99,8 @@ def persona(hours: list[int]) -> dict:
     best = max(PARTS, key=lambda p: sum(hours[h] for h in p[1]) / total / (len(p[1]) / 24))
     share = sum(hours[h] for h in best[1]) / total
     if share / (len(best[1]) / 24) < PERSONA_LIFT:
-        return {"title": "Музыка круглые сутки", "text": "Ни одно время суток не перевешивает"}
-    return {"title": best[2], "text": f"{pct(share)}% музыки — {best[3]}"}
+        return {"title": "Музыка круглые сутки", "text": "Ни одно время суток не перевешивает", "part": ""}
+    return {"title": best[2], "text": f"{pct(share)}% музыки — {best[3]}", "part": best[0]}
 
 
 def genres_of(l: Listen) -> list[str]:

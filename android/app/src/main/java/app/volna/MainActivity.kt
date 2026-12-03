@@ -71,6 +71,7 @@ import app.volna.ui.LyricsScreen
 import app.volna.ui.MixScreen
 import app.volna.ui.Onboarding
 import app.volna.ui.OnboardingScreen
+import app.volna.ui.ProfileScreen
 import app.volna.ui.Recap
 import app.volna.ui.RecapScreen
 import app.volna.ui.Navigator
@@ -226,6 +227,7 @@ private fun VolnaRoot() {
                     Screen.AddArtist -> AddArtistScreen(nav)
                     Screen.Downloaded -> DownloadedScreen(nav) { actionsFor = it }
                     is Screen.SettingsPage -> SettingsPage(screen.key, nav)
+                    is Screen.Profile -> ProfileScreen(screen.user, nav)
                 } }
             }
             RemoteBar()
