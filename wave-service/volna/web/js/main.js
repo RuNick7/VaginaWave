@@ -15,6 +15,7 @@ import { renderLogin } from "./views/login.js";
 import { renderMix } from "./views/mix.js";
 import { renderQueue } from "./views/queue.js";
 import { renderEntity, renderShared } from "./views/pages.js";
+import { renderProfile } from "./views/profile.js";
 import { renderSearch } from "./views/search.js";
 import { renderSettings } from "./views/settings.js";
 
@@ -31,6 +32,7 @@ const TABS = [
   ["home", "Главная", "wave", "#/"],
   ["search", "Поиск", "search", "#/search"],
   ["library", "Коллекция", "library", "#/library"],
+  ["profile", "Профиль", "artist", "#/profile"],
   ["settings", "Настройки", "settings", "#/settings"],
 ];
 let activeTab = "home";
@@ -108,6 +110,9 @@ function route() {
   } else if (section === "settings") {
     activeTab = "settings";
     cleanup = renderSettings(view, ctx, a || b);
+  } else if (section === "profile") {
+    activeTab = "profile";
+    cleanup = renderProfile(view, ctx, a); // без логина — свой профиль
   } else if (section === "recap") {
     activeTab = "home"; // ссылка на итоги: главная, а поверх — карточки
     cleanup = renderHome(view, ctx);

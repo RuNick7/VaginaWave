@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,16 +58,40 @@ class Listen:
 
 class NavidromeHistory:
     """Прослушивания всех пользователей из базы Navidrome. Файл открывается на каждый запрос:
-    это дёшево, а Navidrome тем временем свободно пишет в базу."""
+    это дёшево, а Navidrome тем временем свободно пишет в базу. Всю историю помним полминуты:
+    страница профиля и список слушателей просят её несколько раз подряд."""
+
+    FRESH = 30.0
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
+        self._lock = threading.Lock()
+        self._all: tuple[float, list[Listen]] | None = None
 
     def available(self) -> bool:
         return self.path.is_file()
 
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=5)
+
     def listens(self, since: float = 0.0, until: float = 1e12) -> list[Listen]:
-        db = sqlite3.connect(f"file:{self.path}?mode=ro", uri=True, timeout=5)
+        if since <= 0 and until >= time.time():
+            return [l for l in self.everything() if l.ts < until]
+        return self._read(since, until)
+
+    def everything(self) -> list[Listen]:
+        """Вся история всех пользователей, по времени."""
+        with self._lock:
+            cached = self._all
+            if cached is not None and time.time() - cached[0] < self.FRESH:
+                return cached[1]
+        rows = self._read(0.0, 1e12)
+        with self._lock:
+            self._all = (time.time(), rows)
+        return rows
+
+    def _read(self, since: float, until: float) -> list[Listen]:
+        db = self._connect()
         try:
             rows = db.execute(QUERY, (since, until)).fetchall()
         finally:
@@ -75,6 +101,14 @@ class NavidromeHistory:
                    album_id or "", float(duration or 0), int(year or 0), genre or "")
             for ts, user, track_id, title, artist, artist_id, album, album_id, duration, year, genre in rows
         ]
+
+    def users(self) -> list[tuple[str, str]]:
+        """Аккаунты Navidrome: логин и отображаемое имя."""
+        db = self._connect()
+        try:
+            return [(login, name or login) for login, name in db.execute("SELECT user_name, name FROM user ORDER BY user_name")]
+        finally:
+            db.close()
 
 
 def event_listens(events: list[Event], songs: dict[str, Track], user: str) -> list[Listen]:
