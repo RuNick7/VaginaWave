@@ -63,6 +63,7 @@ object VIcons {
     val Database = icon("database", "M5 6c0-1.7 3.1-3 7-3s7 1.3 7 3-3.1 3-7 3-7-1.3-7-3z", "M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6M5 12c0 1.7 3.1 3 7 3s7-1.3 7-3")
     val Info = icon("info", circle(12f, 12f, 9f), "M12 11v6M12 7.5h.01")
     val Close = icon("close", "M6 6l12 12M18 6L6 18")
+    val Muted = icon("muted", "M4 9v6h3l5 4V5L7 9z", "M16 9.5l5 5M21 9.5l-5 5")
     val Album = icon("album", circle(12f, 12f, 8.5f), circle(12f, 12f, 2.5f))
     val Artist = icon("artist", circle(12f, 8.5f, 3.5f), "M5 20c1-3.6 3.8-5.5 7-5.5s6 1.9 7 5.5")
     val Playlist = icon("playlist", "M4 6h12M4 11h12M4 16h7", "M16 15.5V9l4-1", circle(14f, 16f, 2f))

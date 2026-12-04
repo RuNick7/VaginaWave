@@ -2,31 +2,104 @@
 // (type и данные, даты уже подписаны), здесь — как их показать. Незнакомые карточки пропускаем:
 // сервис может быть новее страницы.
 import { get, post } from "./api.js";
-import { cover, h, icon, plural, toast } from "./dom.js";
+import { cover, h, icon, plural, prefs, savePrefs, toast } from "./dom.js";
 import { empty, loading } from "./components.js";
+import { RecapMusic } from "./recap-music.js";
 
 const fmt = (n) => Math.round(n).toLocaleString("ru-RU");
 const pct = (x) => `${Math.round(x * 100)}%`;
 const times = (n) => `${fmt(n)} ${plural(n, ["раз", "раза", "раз"])}`;
 const plays = (n) => `${fmt(n)} ${plural(n, ["прослушивание", "прослушивания", "прослушиваний"])}`;
+const REDUCED = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+// сколько карточка стоит сама, прежде чем перелистнуться; вопрос ждёт ответа, сводка — вас
+const DURATION = { top_artists: 11000, top_tracks: 11000, discoveries: 11000, era: 10000 };
+const DEFAULT_DURATION = 9000;
+const HOLD = 220; // дольше — это «подержать, чтобы остановить», а не касание
+const SOUND_ON = '<path d="M4 9v6h3l5 4V5L7 9z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a7.5 7.5 0 0 1 0 11"/>';
+const SOUND_OFF = '<path d="M4 9v6h3l5 4V5L7 9z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>';
 
-export function setupRecap(box, { player, navigate }) {
+export function setupRecap(box, ctx) {
+  const { player, navigate } = ctx;
+  const music = new RecapMusic();
   let year = 0;
   let slides = [];
   let at = 0;
   let guess = null; // ответ в «угадайте исполнителя»: индекс или -1, если пропустили
+  let userPaused = false; // кнопка паузы
+  let holding = false; // палец держит карточку
+  let musicOff = false; // ушли слушать трек целиком в плеер: итоги молчат, пока не включите звук
+  let playerWasPlaying = false;
+  let holdTimer = null;
+  let pressX = null;
+  let beat = 0;
 
   const bars = h("div", { class: "recap__bars" });
+  const pauseButton = h("button", { class: "icon-btn", type: "button", "aria-label": "Пауза", onClick: () => setUserPaused(!userPaused) }, icon("pause"));
+  const soundButton = h("button", { class: "icon-btn", type: "button", "aria-label": "Звук", onClick: toggleSound });
   const closeButton = h("button", { class: "icon-btn", type: "button", "aria-label": "Закрыть итоги", onClick: hide }, icon("close"));
-  const top = h("div", { class: "recap__top" }, bars, closeButton);
-  const stage = h("div", { class: "recap__stage", onClick: onStageClick });
+  const top = h("div", { class: "recap__top" }, bars, pauseButton, soundButton, closeButton);
+  const stage = h("div", { class: "recap__stage" });
+  const nowPlaying = h("button", { class: "recap__now", type: "button", title: "Слушать целиком" });
   const prevButton = h("button", { class: "btn btn--icon", type: "button", "aria-label": "Предыдущая карточка", onClick: () => go(at - 1) }, icon("back"));
   const nextButton = h("button", { class: "btn btn--icon btn--primary", type: "button", "aria-label": "Следующая карточка", onClick: () => go(at + 1) }, icon("chevron"));
-  const nav = h("div", { class: "recap__nav" }, prevButton, nextButton);
+  const nav = h("div", { class: "recap__nav" }, prevButton, nowPlaying, nextButton);
+
+  music.muted = Boolean(prefs().recapMuted);
+  music.onState = renderSound;
+  nowPlaying.addEventListener("click", () => music.track && play(music.track));
+
+  function renderSound() {
+    const off = music.muted || musicOff || music.blocked;
+    soundButton.innerHTML = `<span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24">${off ? SOUND_OFF : SOUND_ON}</svg></span>`;
+    soundButton.setAttribute("aria-label", off ? "Включить звук" : "Выключить звук");
+    soundButton.classList.toggle("is-attention", music.blocked && !music.muted && !musicOff);
+    const t = music.track;
+    nowPlaying.hidden = !t || musicOff;
+    if (t) {
+      nowPlaying.replaceChildren(h("span", { class: `eq${music.playing && !music.muted ? " is-on" : ""}`, "aria-hidden": "true" }, h("i"), h("i"), h("i")),
+        h("span", { class: "recap__now-text" }, `${t.title} — ${t.artist}`));
+    }
+  }
+
+  function toggleSound() {
+    music.setup(); // нажатие — можно включать звук, даже если открыли по ссылке
+    if (musicOff || music.blocked) {
+      musicOff = false;
+      if (player.playing) player.toggle();
+      if (music.muted) music.setMuted(false);
+      savePrefs({ recapMuted: false });
+      soundtrack(true);
+      return renderSound();
+    }
+    music.setMuted(!music.muted);
+    savePrefs({ recapMuted: music.muted });
+  }
+
+  function paused() {
+    return userPaused || holding || document.hidden;
+  }
+
+  function applyPause() {
+    const p = paused();
+    box.classList.toggle("is-paused", p);
+    pauseButton.replaceChildren(icon(userPaused ? "play" : "pause"));
+    pauseButton.setAttribute("aria-label", userPaused ? "Продолжить" : "Пауза");
+    if (p && !music.paused) music.pause();
+    else if (!p && music.paused && !musicOff) music.resume();
+  }
+
+  function setUserPaused(on) {
+    userPaused = on;
+    applyPause();
+  }
+
+  function onVisibility() {
+    if (!box.hidden) applyPause();
+  }
 
   function onKey(event) {
     if (box.hidden) return;
-    const actions = { Escape: hide, ArrowRight: () => go(at + 1), ArrowLeft: () => go(at - 1), Space: () => go(at + 1) };
+    const actions = { Escape: hide, ArrowRight: () => go(at + 1), ArrowLeft: () => go(at - 1), Space: () => setUserPaused(!userPaused), KeyM: toggleSound };
     const action = actions[event.code] || actions[event.key];
     if (!action || event.target.closest?.("input, textarea")) return;
     if (event.code === "Space" && event.target.closest?.("button, a")) return;
@@ -35,17 +108,52 @@ export function setupRecap(box, { player, navigate }) {
     action();
   }
 
-  function onStageClick(event) {
-    if (event.target.closest("button, a")) return;
+  // касание: слева — назад, справа — дальше; подержать — остановить, отпустить — дальше играет
+  stage.addEventListener("pointerdown", (event) => {
+    if (event.target.closest("button, a") || event.button > 0) return;
+    pressX = event.clientX;
+    clearTimeout(holdTimer);
+    holdTimer = setTimeout(() => {
+      holding = true;
+      applyPause();
+    }, HOLD);
+  });
+  const release = (event, tap) => {
+    if (pressX === null) return;
+    clearTimeout(holdTimer);
+    const wasHolding = holding;
+    holding = false;
+    applyPause();
+    const x = pressX;
+    pressX = null;
+    if (!tap || wasHolding || event.target.closest?.("button, a")) return;
     const rect = stage.getBoundingClientRect();
-    go(event.clientX - rect.left < rect.width / 3 ? at - 1 : at + 1);
+    go(x - rect.left < rect.width / 3 ? at - 1 : at + 1);
+  };
+  stage.addEventListener("pointerup", (event) => release(event, true));
+  stage.addEventListener("pointercancel", (event) => release(event, false));
+  stage.addEventListener("pointerleave", (event) => release(event, false));
+
+  // обложка «дышит», а линии на фоне идут волнами в такт музыке итогов
+  function pulse() {
+    if (box.hidden) return;
+    const level = music.loudness();
+    beat += (level - beat) * 0.25;
+    stage.style.setProperty("--beat", beat.toFixed(3));
+    requestAnimationFrame(pulse);
   }
 
   function hide() {
     box.hidden = true;
     box.replaceChildren();
+    clearTimeout(holdTimer);
+    music.stop();
     document.body.classList.remove("recap-open");
     document.removeEventListener("keydown", onKey, true);
+    document.removeEventListener("visibilitychange", onVisibility);
+    ctx.applyInterface?.(); // линии снова слушают основной плеер
+    window.Topo?.setDim(document.body.dataset.route !== "home");
+    if (playerWasPlaying && !player.playing && !musicOff) player.toggle();
   }
 
   function message(title, text) {
@@ -53,10 +161,22 @@ export function setupRecap(box, { player, navigate }) {
   }
 
   async function open(y) {
+    music.setup(); // ещё внутри нажатия на баннер: потом браузер звук не разрешит
     year = y;
     box.hidden = false;
+    userPaused = false;
+    holding = false;
+    musicOff = false;
+    playerWasPlaying = player.playing;
+    if (player.playing) player.toggle(); // своя музыка у итогов: основной плеер ждёт
     document.body.classList.add("recap-open");
     document.addEventListener("keydown", onKey, true);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.Topo?.setDim(false);
+    window.Topo?.setEnergySource(() => music.loudness());
+    requestAnimationFrame(pulse);
+    applyPause();
+    renderSound();
     bars.replaceChildren();
     box.replaceChildren(top, h("div", { class: "recap__empty" }, loading()));
     let data;
@@ -72,7 +192,7 @@ export function setupRecap(box, { player, navigate }) {
     slides.playlist = { name: data.playlist_name, size: data.playlist_size };
     at = 0;
     guess = null;
-    bars.replaceChildren(...slides.map(() => h("span", { class: "recap__bar" })));
+    bars.replaceChildren(...slides.map(() => h("span", { class: "recap__bar" }, h("span"))));
     box.replaceChildren(top, stage, nav);
     show();
   }
@@ -88,21 +208,82 @@ export function setupRecap(box, { player, navigate }) {
     show();
   }
 
-  function show() {
-    [...bars.children].forEach((bar, i) => bar.classList.toggle("is-done", i <= at));
+  /** Музыка карточки. Под вопросом про исполнителя играет прежняя — его трек выдал бы ответ. */
+  function soundtrack(force = false) {
     const s = slides[at];
-    stage.replaceChildren(h("div", { class: "recap__slide", dataset: { type: s.type } }, ...RENDER[s.type](s)));
+    if (!s || musicOff || (s.type === "artist_quiz" && guess === null)) return;
+    if (s.music) music.play(s.music);
+    else if (force && music.track) music.play(music.track);
+  }
+
+  /** Полоска текущей карточки заполняется за её время; заполнилась — дальше. */
+  function startTimer() {
+    const s = slides[at];
+    const bar = bars.children[at];
+    const fill = h("span");
+    bar.replaceChildren(fill);
+    const waits = s.type === "summary" || (s.type === "artist_quiz" && guess === null);
+    if (waits) return;
+    bar.classList.add("is-current");
+    fill.style.animationDuration = `${DURATION[s.type] || DEFAULT_DURATION}ms`;
+    fill.addEventListener("animationend", () => {
+      if (!box.hidden && slides[at] === s) go(at + 1);
+    }, { once: true });
+  }
+
+  function show() {
+    [...bars.children].forEach((bar, i) => {
+      bar.classList.toggle("is-done", i < at);
+      bar.classList.remove("is-current");
+    });
+    const s = slides[at];
+    const slide = h("div", { class: "recap__slide", dataset: { type: s.type } }, ...RENDER[s.type](s).filter(Boolean));
+    [...slide.children].forEach((child, i) => child.style.setProperty("--i", i));
+    slide.querySelectorAll(".recap__list, .recap__options, .recap__artists, .recap__decades, .recap__chips, .recap__facts").forEach((list) =>
+      [...list.children].forEach((child, j) => child.style.setProperty("--j", j)));
+    stage.replaceChildren(slide);
     stage.scrollTop = 0;
+    slide.querySelectorAll("[data-count]").forEach(countUp);
     prevButton.disabled = at === 0;
     nextButton.hidden = at === slides.length - 1;
+    soundtrack();
+    startTimer();
+    applyPause();
+  }
+
+  /** Число набегает от from до своего значения, как счётчик. */
+  function countUp(el) {
+    const to = Number(el.dataset.count);
+    const from = Number(el.dataset.from || 0);
+    const show = (v) => { el.textContent = el.dataset.plain ? String(Math.round(v)) : fmt(v); };
+    if (REDUCED || to === from) return show(to);
+    const started = performance.now() + 250;
+    const duration = 1400;
+    const tick = (now) => {
+      const t = Math.min(1, Math.max(0, (now - started) / duration));
+      show(from + (to - from) * (1 - (1 - t) ** 3));
+      if (t < 1 && el.isConnected) requestAnimationFrame(tick);
+    };
+    show(from);
+    requestAnimationFrame(tick);
   }
 
   // --- общие кусочки ---
 
   const title = (text) => h("h2", { class: "recap__title" }, text);
   const text = (value, strong = false) => h("p", { class: `recap__text${strong ? " recap__text--strong" : ""}` }, value);
-  const big = (number, unit) => h("div", { class: "recap__big" }, h("span", { class: "recap__num" }, number), unit && h("span", { class: "recap__unit" }, unit));
-  const play = (track) => player.playList([track], 0, { type: "other", id: "recap", title: `Итоги ${year}` });
+  // number — число: набегает счётчиком (plain — без пробелов в тысячах, для года)
+  const big = (number, unit, { from = 0, plain = false } = {}) => h("div", { class: "recap__big" },
+    h("span", { class: "recap__num", dataset: plain ? { count: number, from, plain: "1" } : { count: number, from } }, plain ? String(from) : fmt(from)),
+    unit && h("span", { class: "recap__unit" }, unit));
+  function play(track) {
+    // целиком — в основном плеере; итоги замолкают, пока снова не включите звук
+    musicOff = true;
+    music.stop();
+    playerWasPlaying = false;
+    player.playList([track], 0, { type: "other", id: "recap", title: `Итоги ${year}` });
+    renderSound();
+  }
 
   function trackRow(t, rank, extra) {
     return h("button", { class: "recap__row", type: "button", title: "Послушать", onClick: () => play(t) },
@@ -143,7 +324,7 @@ export function setupRecap(box, { player, navigate }) {
       const days = Math.round(s.minutes / 1440);
       const out = [
         h("p", { class: "recap__eyebrow" }, `${year} год в музыке`),
-        big(fmt(s.minutes), `${plural(s.minutes, ["минута", "минуты", "минут"])} музыки`),
+        big(s.minutes, `${plural(s.minutes, ["минута", "минуты", "минут"])} музыки`),
         days >= 2 ? text(`Это ${fmt(days)} ${plural(days, ["сутки", "суток", "суток"])} без пауз.`, true)
           : hours >= 2 ? text(`Это ${fmt(hours)} ${plural(hours, ["час", "часа", "часов"])} без пауз.`, true) : null,
         text(`${plays(s.plays)}, ${fmt(s.tracks)} ${plural(s.tracks, ["трек", "трека", "треков"])} и ${fmt(s.artists)} ${plural(s.artists, ["исполнитель", "исполнителя", "исполнителей"])}.`),
@@ -211,7 +392,7 @@ export function setupRecap(box, { player, navigate }) {
         title(s.title),
         text(s.text, true),
         h("div", { class: "recap__clock", role: "img", "aria-label": `Больше всего музыки около ${s.peak_hour}:00` },
-          ...s.hours.map((n, hour) => h("span", { class: hour === s.peak_hour ? "is-peak" : "", style: `height: ${Math.max(2, (n / max) * 100)}%` }))),
+          ...s.hours.map((n, hour) => h("span", { class: hour === s.peak_hour ? "is-peak" : "", style: `height: ${Math.max(2, (n / max) * 100)}%; --h: ${hour}` }))),
         h("div", { class: "recap__axis" }, ...["00", "06", "12", "18", "23"].map((x) => h("span", {}, x))),
         text(`Пик — в ${s.peak_hour}:00, любимый день — ${s.peak_day}.`),
       ];
@@ -219,7 +400,7 @@ export function setupRecap(box, { player, navigate }) {
 
     wave: (s) => [
       title(s.title),
-      s.guessed ? big(fmt(s.guessed), plural(s.guessed, ["трек", "трека", "треков"])) : null,
+      s.guessed ? big(s.guessed, plural(s.guessed, ["трек", "трека", "треков"])) : null,
       s.guessed ? text("нашла «Моя волна», и они стали любимыми.", true) : null,
       s.guessed_tracks.length ? h("div", { class: "recap__list" }, ...s.guessed_tracks.map((t) => trackRow(t))) : null,
       text(`${pct(s.wave_share)} дослушанной музыки нашла волна.`, !s.guessed),
@@ -228,7 +409,7 @@ export function setupRecap(box, { player, navigate }) {
 
     discoveries: (s) => [
       title(s.title),
-      big(fmt(s.new_artists), `${plural(s.new_artists, ["исполнитель", "исполнителя", "исполнителей"])} впервые`),
+      big(s.new_artists, `${plural(s.new_artists, ["исполнитель", "исполнителя", "исполнителей"])} впервые`),
       h("div", { class: "recap__artists" }, ...s.examples.map((a) => h("button", { class: "recap__artist", type: "button", onClick: () => openPage("artist", a.id) },
         cover(a.cover, "cover--round"), h("span", {}, a.name)))),
       s.pioneer.length ? h("p", { class: "recap__eyebrow recap__eyebrow--gap" }, "Вы первыми на сервере включили") : null,
@@ -238,7 +419,7 @@ export function setupRecap(box, { player, navigate }) {
 
     era: (s) => [
       title(s.title),
-      s.year ? big(String(s.year), "") : null,
+      s.year ? big(s.year, "", { from: s.year - 40, plain: true }) : null,
       s.year ? text("Половина вашей музыки вышла раньше этого года, половина — позже.", true) : null,
       s.decades?.length ? h("div", { class: "recap__decades" }, ...s.decades.map((d) => h("div", { class: "recap__decade" },
         h("span", {}, d.label), h("span", { class: "recap__meter" }, h("span", { style: `width: ${pct(d.share)}` })), h("span", { class: "recap__row-n" }, pct(d.share))))) : null,

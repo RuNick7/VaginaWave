@@ -68,6 +68,13 @@ def test_recap_cards(year_of_anna):
     assert s["discoveries"]["pioneer"][0]["followers"] == 1
 
     assert s["era"]["year"] == 2014 and s["era"]["genres"][0]["name"] == "Hip-Hop"
+
+    # под каждой карточкой — свой трек из прослушиваний года
+    assert all(x["music"]["stream"].startswith("/api/stream/") for x in recap["slides"])
+    assert s["top_tracks"]["music"]["id"] == "t1" and s["artist_quiz"]["music"]["id"] == "t1"
+    assert s["top_artists"]["music"]["id"] == "t3"  # второй исполнитель — Hauschka
+    assert s["clock"]["music"]["id"] in ("t1", "t2") and s["era"]["music"]["id"] in ("t1", "t2")
+    assert s["discoveries"]["music"]["id"] == "t3"  # Hauschka Анна включила первой
     assert s["summary"]["artist"]["name"] == "Скриптонит" and s["summary"]["persona"] == "Вы полуночник"
     assert recap["playlist_name"] == "Мой 2026" and recap["playlist_size"] == 4
 

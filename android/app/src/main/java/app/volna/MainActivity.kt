@@ -208,7 +208,8 @@ private fun VolnaRoot() {
     AskNotifications()
 
     CompositionLocalProvider(LocalNav provides nav) { Box(Modifier.fillMaxSize().background(Palette.Bg)) {
-        Topo(Modifier.fillMaxSize(), mode = UiPrefs.background, dim = nav.current != Screen.Home, playing = state.playing)
+        // под итогами свои линии: эти не считаем, пока итоги открыты
+        Topo(Modifier.fillMaxSize(), mode = if (Recap.year != null) "off" else UiPrefs.background, dim = nav.current != Screen.Home, playing = state.playing)
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.weight(1f)) {
                 // у каждого экрана в стеке своё сохранённое состояние: «назад» возвращает прокрутку,
