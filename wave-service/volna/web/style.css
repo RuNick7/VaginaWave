@@ -1092,16 +1092,21 @@ button.track__main { text-align: left; }
   z-index: 8;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
+  background: rgba(0, 0, 0, 0.5); /* под итогами — живые линии, они идут волнами в такт музыке */
   padding-top: env(safe-area-inset-top);
 }
+.recap-open .shell { visibility: hidden; }
 .recap-open .toast { z-index: 9; bottom: calc(24px + env(safe-area-inset-bottom)); }
 .recap__top { display: flex; align-items: center; gap: 12px; width: min(560px, 100%); margin: 0 auto; padding: 12px 12px 0 20px; }
 .recap__bars { flex: 1; display: flex; gap: 4px; }
-.recap__bar { flex: 1; height: 3px; border-radius: 2px; background: var(--faint); transition: background 0.3s ease; }
-.recap__bar.is-done { background: var(--fg); }
+.recap__bar { position: relative; flex: 1; height: 3px; border-radius: 2px; background: var(--faint); overflow: hidden; }
+.recap__bar span { position: absolute; inset: 0; background: var(--fg); transform: scaleX(0); transform-origin: left; }
+.recap__bar.is-done span { transform: none; }
+.recap__bar.is-current span { animation: recap-fill 9s linear forwards; }
+.recap.is-paused .recap__bar span, .recap.is-paused .recap__slide *, .recap.is-paused .eq i { animation-play-state: paused; }
 .recap__stage { flex: 1; min-height: 0; overflow-y: auto; width: min(560px, 100%); margin: 0 auto; padding: 24px 20px 12px; cursor: pointer; }
-.recap__slide { animation: recap-in 0.35s ease; }
+.recap__slide > * { animation: recap-rise 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: calc(var(--i, 0) * 110ms); }
+:is(.recap__list, .recap__options, .recap__artists, .recap__decades, .recap__chips, .recap__facts) > * { animation: recap-rise 0.6s cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: calc(300ms + var(--j, 0) * 90ms); }
 .recap__nav { display: flex; justify-content: space-between; width: min(560px, 100%); margin: 0 auto; padding: 12px 20px calc(16px + env(safe-area-inset-bottom)); }
 .recap__nav .btn:disabled { opacity: 0.3; }
 .recap__empty { flex: 1; display: grid; place-items: center; padding: 24px; text-align: center; }
@@ -1114,7 +1119,8 @@ button.track__main { text-align: left; }
 .recap__big { display: flex; flex-direction: column; margin: 4px 0 4px; }
 .recap__num { font-size: clamp(64px, 20vw, 108px); font-weight: 750; letter-spacing: -0.045em; line-height: 0.95; font-variant-numeric: tabular-nums; }
 .recap__unit { margin-top: 8px; font-size: 19px; font-weight: 600; }
-.recap__hero { display: block; margin: 4px 0 16px; }
+.recap__hero { display: block; margin: 4px 0 16px; transform: scale(calc(1 + var(--beat, 0) * 0.06)); transition: transform 0.1s linear; }
+.recap__hero .cover { animation: recap-pop 0.9s cubic-bezier(0.2, 0.9, 0.25, 1.15) both 0.15s; }
 .recap__cover { width: min(66vw, 300px); }
 .recap__name { font-size: 24px; font-weight: 700; letter-spacing: -0.01em; }
 .recap__sub { margin-top: 2px; font-size: 16px; color: var(--muted); }
@@ -1130,10 +1136,10 @@ button.track__main { text-align: left; }
 .recap__options { display: flex; flex-direction: column; gap: 10px; margin-top: 20px; }
 .recap__option { min-height: 54px; padding: 0 18px; border: 1px solid var(--faint); border-radius: 14px; font-size: 18px; font-weight: 600; transition: border-color 0.2s ease, background 0.2s ease; }
 .recap__option:hover:not(:disabled) { border-color: var(--fg); }
-.recap__option.is-right { background: var(--fg); color: var(--bg); border-color: var(--fg); }
-.recap__option.is-wrong { color: var(--muted); text-decoration: line-through; }
+.recap__option.is-right { background: var(--fg); color: var(--bg); border-color: var(--fg); animation: recap-pulse 0.7s ease both; }
+.recap__option.is-wrong { color: var(--muted); text-decoration: line-through; animation: recap-shake 0.45s ease both; }
 .recap__clock { display: flex; align-items: flex-end; gap: 3px; height: 150px; margin-top: 28px; }
-.recap__clock span { flex: 1; min-height: 2px; border-radius: 3px 3px 0 0; background: rgba(255, 255, 255, 0.28); }
+.recap__clock span { flex: 1; min-height: 2px; border-radius: 3px 3px 0 0; background: rgba(255, 255, 255, 0.28); transform-origin: bottom; animation: recap-grow 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: calc(400ms + var(--h, 0) * 30ms); }
 .recap__clock span.is-peak { background: var(--fg); }
 .recap__axis { display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; color: var(--muted); }
 .recap__artists { display: flex; gap: 14px; margin-top: 20px; }
@@ -1142,7 +1148,7 @@ button.track__main { text-align: left; }
 .recap__decades { display: flex; flex-direction: column; gap: 10px; margin-top: 22px; }
 .recap__decade { display: grid; grid-template-columns: 60px 1fr 44px; align-items: center; gap: 10px; font-size: 15px; }
 .recap__meter { height: 8px; border-radius: 4px; background: var(--faint); overflow: hidden; }
-.recap__meter span { display: block; height: 100%; background: var(--fg); }
+.recap__meter span { display: block; height: 100%; background: var(--fg); transform-origin: left; animation: recap-grow-x 1s cubic-bezier(0.2, 0.8, 0.2, 1) both 0.6s; }
 .recap__chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .recap__chip { padding: 6px 12px; border: 1px solid var(--faint); border-radius: 999px; font-size: 14px; }
 .recap__card { padding: 22px 20px; border: 1px solid var(--faint); border-radius: 22px; background: rgba(255, 255, 255, 0.04); }
@@ -1164,7 +1170,8 @@ button.track__main { text-align: left; }
   to { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .recap__slide { animation: none; }
+  .recap__slide *, .recap__bar span { animation: none !important; }
+  .recap__hero { transform: none; }
 }
 
 /* --- профили и статистика --- */
@@ -1253,3 +1260,28 @@ button.top-row:hover { background: var(--hover); }
 .badge small { font-size: 12px; line-height: 1.35; color: var(--muted); }
 
 .privacy .search { margin-top: 16px; }
+
+.recap__card { animation: recap-card 1s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.recap__nav { align-items: center; gap: 12px; }
+.recap__now { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.recap__now:hover { color: var(--fg); }
+.recap__now-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; flex: none; }
+.eq i { width: 3px; height: 30%; border-radius: 1px; background: currentColor; }
+.eq.is-on i { animation: eq 0.9s ease-in-out infinite; }
+.eq.is-on i:nth-child(2) { animation-delay: -0.3s; }
+.eq.is-on i:nth-child(3) { animation-delay: -0.6s; }
+.icon-btn.is-attention { color: var(--fg); animation: recap-pulse 1.4s ease-in-out infinite; }
+
+@keyframes recap-fill { to { transform: scaleX(1); } }
+@keyframes recap-rise { from { opacity: 0; transform: translateY(22px); } to { opacity: 1; transform: none; } }
+@keyframes recap-pop { from { opacity: 0; transform: scale(0.78) rotate(-5deg); } to { opacity: 1; transform: none; } }
+@keyframes recap-grow { from { transform: scaleY(0); } to { transform: none; } }
+@keyframes recap-grow-x { from { transform: scaleX(0); } to { transform: none; } }
+@keyframes recap-pulse { 0%, 100% { transform: none; } 40% { transform: scale(1.04); } }
+@keyframes recap-shake { 0%, 100% { transform: none; } 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
+@keyframes recap-card { from { opacity: 0; transform: perspective(800px) rotateX(18deg) translateY(30px) scale(0.96); } to { opacity: 1; transform: none; } }
+@keyframes eq { 0%, 100% { height: 25%; } 50% { height: 100%; } }
+@media (prefers-reduced-motion: reduce) {
+  .recap__card, .eq.is-on i, .icon-btn.is-attention { animation: none; }
+}

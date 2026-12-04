@@ -178,8 +178,59 @@ class Recap:
         ]
         slides = [s for s in slides if s]
         slides.append(self.summary(slides))
+        used: set[str] = set()  # не повторяться: у соседних карточек по возможности разные треки
+        for s in slides:
+            music = self.music(s, used)
+            if music:
+                s["music"] = music
+                used.add(music["id"])
         return {**out, "enough": True, "slides": slides, "playlist_name": f"Мой {self.year}",
                 "playlist_size": min(PLAYLIST_SIZE, len(self.by_track))}
+
+    # --- музыка карточек: под каждую — свой трек из ваших же прослушиваний ---
+
+    def soundtrack(self, pred, avoid: set[str] = frozenset()) -> dict | None:
+        """Самый частый трек года среди прослушиваний под pred; уже звучавшие — только если других нет."""
+        counts = Counter(l.track_id for l in self.listens if pred(l))
+        if not counts:
+            return None
+        ranked = counts.most_common()
+        track_id, plays = next(((i, n) for i, n in ranked if i not in avoid), ranked[0])
+        return self.track(self.last[track_id], plays)
+
+    def music(self, s: dict, used: set[str] = frozenset()) -> dict | None:
+        """Что играет под карточкой. Под вопросом про исполнителя трек звучит только после ответа:
+        клиент включает его, когда ответ показан."""
+        kind = s["type"]
+        of_artist = lambda a: lambda l: artist_key(l) == (a.get("id") or a.get("name", "").casefold())  # noqa: E731
+        if kind == "intro":
+            return s["track"]
+        if kind == "minutes":  # не трек года: его черёд позже
+            ranked = [i for i, _ in self.by_track.most_common(6)][1:] or [self.by_track.most_common(1)[0][0]]
+            pick = next((i for i in ranked if i not in used), ranked[0])
+            return self.track(self.last[pick], self.by_track[pick])
+        if kind == "artist_quiz":
+            return s["artist"]["top_track"]
+        if kind == "top_artists":
+            items = s["items"]
+            return self.soundtrack(of_artist(items[1] if len(items) > 1 else items[0]), used)
+        if kind in ("top_tracks",):
+            return s["items"][0]
+        if kind == "top_album":
+            return self.soundtrack(lambda l: l.album_id == s["items"][0]["id"], used)
+        if kind == "clock":
+            return self.soundtrack(lambda l: datetime.fromtimestamp(l.ts).hour == s["peak_hour"], used)
+        if kind == "wave":
+            return s["guessed_tracks"][0] if s["guessed_tracks"] else None
+        if kind == "discoveries":
+            found = s["pioneer"] or s["examples"]
+            return self.soundtrack(of_artist(found[0]), used) if found else None
+        if kind == "era" and s.get("year"):
+            decade = s["year"] // 10 * 10
+            return self.soundtrack(lambda l: l.year // 10 * 10 == decade, used)
+        if kind == "summary":
+            return s["track"]
+        return None
 
     def intro(self) -> dict:
         first = self.listens[0]

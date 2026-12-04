@@ -1,10 +1,44 @@
 package app.volna.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.EaseOutCubic
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.volna.player.AudioLevel
+import app.volna.player.RecapMusic
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,17 +108,63 @@ private fun plays(n: Int) = "${fmt(n)} ${plural(n, "прослушивание",
 private fun times(n: Int) = "${fmt(n)} ${plural(n, "раз", "раза", "раз")}"
 private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }
 
+/** Сколько карточка стоит сама, прежде чем перелистнуться (мс); вопрос ждёт ответа, сводка — вас. */
+private val DURATION = mapOf("top_artists" to 11000, "top_tracks" to 11000, "discoveries" to 11000, "era" to 10000)
+private const val DEFAULT_DURATION = 9000
+private const val HOLD_MS = 220L // дольше — «подержать, чтобы остановить», а не касание
+
+/** Громкость музыки итогов сейчас, 0…1: обложка «дышит» в такт. */
+private val LocalBeat = staticCompositionLocalOf<() -> Float> { { 0f } }
+
+/** Порядок появления элементов карточки: каждый следующий выезжает чуть позже предыдущего. */
+private class Stagger {
+    private var n = 0
+    fun next() = n++
+}
+private val LocalStagger = staticCompositionLocalOf { Stagger() }
+
 /**
- * Итоги года: карточки, которые листаются как истории. Сервис присылает список карточек (type и
- * данные, даты уже подписаны), здесь — как их показать; незнакомые карточки пропускаем.
+ * Итоги года: карточки, которые листаются как истории — сами, под музыку из ваших прослушиваний.
+ * Сервис присылает список карточек (type и данные, даты уже подписаны, у каждой — свой трек),
+ * здесь — как их показать; незнакомые карточки пропускаем. Касание слева — назад, справа — дальше,
+ * подержать — пауза.
  */
 @Composable
 fun RecapScreen(year: Int, nav: Navigator, onClose: () -> Unit) {
+    val context = LocalContext.current
     var data by remember(year) { mutableStateOf<JSONObject?>(null) }
     var error by remember(year) { mutableStateOf<String?>(null) }
     var at by remember(year) { mutableIntStateOf(0) }
     var guess by remember(year) { mutableStateOf<Int?>(null) } // ответ в «угадайте исполнителя»; -1 — пропустили
+    var userPaused by remember { mutableStateOf(false) }
+    var holding by remember { mutableStateOf(false) }
+    var background by remember { mutableStateOf(false) } // приложение свернули
+    var musicOff by remember { mutableStateOf(false) } // ушли слушать трек целиком в основной плеер
+    var muted by remember { mutableStateOf(false) }
+    val music = remember { RecapMusic(context) }
+    val musicTrack by music.track.collectAsState()
+    val musicPlaying by music.playing.collectAsState()
+    val beat = remember { mutableFloatStateOf(0f) }
+    val paused = userPaused || holding || background
 
+    // основной плеер ждёт, пока идут итоги; закрыли — продолжает, если играл
+    DisposableEffect(Unit) {
+        val wasPlaying = VolnaPlayer.state.value.playing
+        if (wasPlaying) VolnaPlayer.toggle()
+        onDispose {
+            music.release()
+            if (wasPlaying && !musicOff && !VolnaPlayer.state.value.playing) VolnaPlayer.toggle()
+        }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) background = true
+            if (event == Lifecycle.Event.ON_START) background = false
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(year) {
         try {
             data = VolnaPlayer.api.recap(year)
@@ -95,6 +175,8 @@ fun RecapScreen(year: Int, nav: Navigator, onClose: () -> Unit) {
         }
     }
     val slides = remember(data) { data?.optJSONArray("slides").objects().filter { it.optString("type") in KNOWN } }
+    val slide = slides.getOrNull(at)
+    val waits = slide == null || slide.optString("type") == "summary" || (slide.optString("type") == "artist_quiz" && guess == null)
 
     fun go(i: Int) {
         if (i > at && slides.getOrNull(at)?.optString("type") == "artist_quiz" && guess == null) {
@@ -104,9 +186,38 @@ fun RecapScreen(year: Int, nav: Navigator, onClose: () -> Unit) {
         if (i in slides.indices) at = i
     }
 
+    // музыка карточки; под вопросом про исполнителя — прежняя: его трек выдал бы ответ
+    LaunchedEffect(at, guess, musicOff, slides) {
+        val s = slide ?: return@LaunchedEffect
+        if (musicOff || (s.optString("type") == "artist_quiz" && guess == null)) return@LaunchedEffect
+        s.optJSONObject("music")?.let { music.play(it) }
+    }
+    LaunchedEffect(paused, musicOff) { if (paused || musicOff) music.pause() else music.resume() }
+    LaunchedEffect(muted) { music.setMuted(muted) }
+    LaunchedEffect(musicPlaying) {
+        while (musicPlaying) { // обложка «дышит» громкостью музыки
+            withFrameNanos { }
+            beat.floatValue += ((if (muted) 0f else AudioLevel.current()) - beat.floatValue) * 0.25f
+        }
+        beat.floatValue = 0f
+    }
+
+    // полоска текущей карточки заполняется за её время; заполнилась — дальше
+    val progress = remember(at, slides) { Animatable(0f) }
+    LaunchedEffect(at, guess, paused, waits, slides) {
+        if (waits || paused) return@LaunchedEffect
+        val total = DURATION[slide?.optString("type")] ?: DEFAULT_DURATION
+        progress.animateTo(1f, tween(((1f - progress.value) * total).roundToInt(), easing = LinearEasing))
+        go(at + 1)
+    }
+
     val actions = RecapActions(
         year = year,
-        play = { t -> VolnaPlayer.playList(listOf(Track.from(t)), 0, PlayContext("other", "recap", "Итоги $year")) },
+        play = { t ->
+            musicOff = true // целиком — в основном плеере; итоги молчат, пока снова не включите звук
+            music.stop()
+            VolnaPlayer.playList(listOf(Track.from(t)), 0, PlayContext("other", "recap", "Итоги $year"))
+        },
         open = { type, id ->
             if (id.isNotEmpty()) {
                 onClose()
@@ -121,11 +232,31 @@ fun RecapScreen(year: Int, nav: Navigator, onClose: () -> Unit) {
 
     BackHandler { onClose() }
     Box(Modifier.fillMaxSize().background(Palette.Bg)) {
+        // под итогами — живые линии: идут волнами в такт музыке
+        Topo(Modifier.fillMaxSize(), mode = UiPrefs.background, dim = false, playing = musicPlaying && !muted)
+        Box(Modifier.fillMaxSize().background(Color(0x80000000)))
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     slides.indices.forEach { i ->
-                        Box(Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)).background(if (i <= at) Palette.Fg else Palette.Faint))
+                        Box(Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)).background(Palette.Faint)) {
+                            val fill = when {
+                                i < at -> 1f
+                                i == at -> progress.value
+                                else -> 0f
+                            }
+                            Box(Modifier.fillMaxHeight().fillMaxWidth(fill).background(Palette.Fg))
+                        }
+                    }
+                }
+                IconButtonV(if (userPaused) VIcons.Play else VIcons.Pause, if (userPaused) "Продолжить" else "Пауза") { userPaused = !userPaused }
+                IconButtonV(if (muted || musicOff) VIcons.Muted else VIcons.Playback, if (muted || musicOff) "Включить звук" else "Выключить звук") {
+                    if (musicOff) {
+                        musicOff = false
+                        muted = false
+                        if (VolnaPlayer.state.value.playing) VolnaPlayer.toggle()
+                    } else {
+                        muted = !muted
                     }
                 }
                 IconButtonV(VIcons.Close, "Закрыть итоги", onClick = onClose)
@@ -134,32 +265,84 @@ fun RecapScreen(year: Int, nav: Navigator, onClose: () -> Unit) {
             when {
                 error != null -> Centered { Empty(error.orEmpty()) }
                 current == null -> Centered { Loading() }
-                !current.optBoolean("enough") || slides.isEmpty() -> Centered {
+                !current.optBoolean("enough") || slide == null -> Centered {
                     Column(Modifier.padding(24.dp)) {
                         Title("Итоги $year")
                         Body("Для итогов нужно ${plays(current.optInt("need"))}, пока — ${fmt(current.optInt("plays"))}. Слушайте дальше, карточки соберутся сами.")
                     }
                 }
                 else -> {
-                    val slide = slides[at.coerceIn(slides.indices)]
                     Box(
                         Modifier.weight(1f).fillMaxWidth().pointerInput(at, slides.size, guess) {
-                            detectTapGestures { offset -> if (offset.x < size.width / 3f) go(at - 1) else go(at + 1) }
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = true)
+                                var held = true
+                                // null без тайм-аута — касание забрала кнопка на карточке или прокрутка
+                                val up = withTimeoutOrNull(HOLD_MS) { waitForUpOrCancellation().also { held = false } }
+                                when {
+                                    held -> { // держат: пауза, пока не отпустят
+                                        holding = true
+                                        waitForUpOrCancellation()
+                                        holding = false
+                                    }
+                                    up == null -> Unit
+                                    down.position.x < size.width / 3f -> go(at - 1)
+                                    else -> go(at + 1)
+                                }
+                            }
                         },
                     ) {
-                        key(at) {
-                            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 20.dp)) {
-                                Slide(slide, current, guess, { guess = it }, actions)
+                        AnimatedContent(
+                            targetState = at,
+                            transitionSpec = {
+                                val forward = targetState > initialState
+                                (fadeIn(tween(450)) + slideInHorizontally(tween(450)) { if (forward) it / 6 else -it / 6 }) togetherWith
+                                    (fadeOut(tween(250)) + slideOutHorizontally(tween(250)) { if (forward) -it / 10 else it / 10 })
+                            },
+                            label = "recap-slide",
+                        ) { index ->
+                            val s = slides[index.coerceIn(slides.indices)]
+                            CompositionLocalProvider(LocalStagger provides remember(index, guess) { Stagger() }, LocalBeat provides { beat.floatValue }) {
+                                key(index, guess) {
+                                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 20.dp)) {
+                                        Slide(s, current, guess, { guess = it }, actions)
+                                    }
+                                }
                             }
                         }
                     }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         Round(VIcons.Back, "Предыдущая карточка", primary = false, enabled = at > 0) { go(at - 1) }
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            val t = musicTrack
+                            if (t != null && !musicOff) NowPlaying(t, musicPlaying && !muted && !paused) { actions.play(t) }
+                        }
                         if (at < slides.lastIndex) Round(VIcons.Chevron, "Следующая карточка", primary = true) { go(at + 1) }
+                        else Spacer(Modifier.size(44.dp))
                     }
                 }
             }
         }
+    }
+}
+
+/** Что играет под итогами: эквалайзер и название; нажать — послушать целиком. */
+@Composable
+private fun NowPlaying(t: JSONObject, playing: Boolean, onClick: () -> Unit) {
+    val wave = rememberInfiniteTransition(label = "eq")
+    Row(Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.height(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            listOf(0, 300, 600).forEach { offset ->
+                val h by wave.animateFloat(0.25f, 1f, infiniteRepeatable(tween(450, easing = FastOutSlowInEasing), RepeatMode.Reverse, StartOffset(offset)), label = "eq-bar")
+                Box(Modifier.width(3.dp).fillMaxHeight(if (playing) h else 0.3f).clip(RoundedCornerShape(1.dp)).background(Palette.Muted))
+            }
+        }
+        Text("${t.str("title")} — ${t.str("artist")}", style = MaterialTheme.typography.bodySmall, color = Palette.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -189,44 +372,104 @@ private fun Round(icon: androidx.compose.ui.graphics.vector.ImageVector, descrip
     }
 }
 
-// --- общие кусочки ---
+// --- общие кусочки: каждый выезжает снизу чуть позже предыдущего ---
 
 @Composable
-private fun Eyebrow(text: String, top: Int = 0) =
-    Text(text, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted, modifier = Modifier.padding(top = top.dp, bottom = 8.dp))
-
-@Composable
-private fun Title(text: String) =
-    Text(text, fontSize = 32.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, modifier = Modifier.padding(bottom = 16.dp))
-
-@Composable
-private fun Body(text: String, strong: Boolean = false) = Text(
-    text,
-    fontSize = if (strong) 18.sp else 16.sp,
-    lineHeight = if (strong) 25.sp else 23.sp,
-    color = if (strong) Palette.Fg else Palette.Muted,
-    modifier = Modifier.padding(top = 10.dp),
-)
-
-@Composable
-private fun Big(number: String, unit: String) {
-    Text(number, fontSize = 84.sp, lineHeight = 84.sp, fontWeight = FontWeight.Black, letterSpacing = (-3).sp)
-    if (unit.isNotEmpty()) Text(unit, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+private fun Reveal(content: @Composable () -> Unit) {
+    val stagger = LocalStagger.current
+    val index = remember { stagger.next() }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(index * 110L)
+        shown = true
+    }
+    val p by animateFloatAsState(if (shown) 1f else 0f, tween(650, easing = FastOutSlowInEasing), label = "reveal")
+    Box(Modifier.graphicsLayer {
+        alpha = p
+        translationY = (1f - p) * 26.dp.toPx()
+    }) { content() }
 }
 
+/** Растёт от нуля до 1 с задержкой: полоски часов, десятилетий. */
+@Composable
+private fun grow(delayMs: Int, durationMs: Int = 800): Float {
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val g by animateFloatAsState(if (shown) 1f else 0f, tween(durationMs, delayMillis = delayMs, easing = FastOutSlowInEasing), label = "grow")
+    return g
+}
+
+@Composable
+private fun Eyebrow(text: String, top: Int = 0) = Reveal {
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = Palette.Muted, modifier = Modifier.padding(top = top.dp, bottom = 8.dp))
+}
+
+@Composable
+private fun Title(text: String) = Reveal {
+    Text(text, fontSize = 32.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp, modifier = Modifier.padding(bottom = 16.dp))
+}
+
+@Composable
+private fun Body(text: String, strong: Boolean = false) = Reveal {
+    Text(
+        text,
+        fontSize = if (strong) 18.sp else 16.sp,
+        lineHeight = if (strong) 25.sp else 23.sp,
+        color = if (strong) Palette.Fg else Palette.Muted,
+        modifier = Modifier.padding(top = 10.dp),
+    )
+}
+
+/** Большое число набегает счётчиком от from; plain — без пробелов в тысячах (год). */
+@Composable
+private fun Big(value: Int, unit: String, from: Int = 0, plain: Boolean = false) = Reveal {
+    val count = remember { Animatable(from.toFloat()) }
+    LaunchedEffect(value) {
+        delay(250)
+        count.animateTo(value.toFloat(), tween(1400, easing = EaseOutCubic))
+    }
+    val shown = count.value.roundToInt()
+    Column {
+        Text(if (plain) "$shown" else fmt(shown), fontSize = 84.sp, lineHeight = 84.sp, fontWeight = FontWeight.Black, letterSpacing = (-3).sp)
+        if (unit.isNotEmpty()) Text(unit, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+    }
+}
+
+/** Большая обложка: выскакивает с поворотом и потом «дышит» громкостью музыки. */
 @Composable
 private fun Hero(url: String, round: Boolean = false, onClick: () -> Unit) {
-    Cover(url, Modifier.widthIn(max = 300.dp).fillMaxWidth(0.72f).padding(bottom = 16.dp).clickable(onClick = onClick), round = round)
+    val beat = LocalBeat.current
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(150)
+        shown = true
+    }
+    val p by animateFloatAsState(if (shown) 1f else 0f, spring(dampingRatio = 0.55f, stiffness = 180f), label = "hero")
+    Cover(
+        url,
+        Modifier.widthIn(max = 300.dp).fillMaxWidth(0.72f).padding(bottom = 16.dp)
+            .graphicsLayer {
+                val scale = (0.78f + 0.22f * p) * (1f + beat() * 0.06f)
+                scaleX = scale
+                scaleY = scale
+                rotationZ = (1f - p) * -5f
+                alpha = p.coerceIn(0f, 1f)
+            }
+            .clickable(onClick = onClick),
+        round = round,
+    )
 }
 
 @Composable
-private fun Name(title: String, sub: String = "") {
-    Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-    if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodyLarge, color = Palette.Muted)
+private fun Name(title: String, sub: String = "") = Reveal {
+    Column {
+        Text(title, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+        if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodyLarge, color = Palette.Muted)
+    }
 }
 
 @Composable
-private fun Line(cover: String, title: String, sub: String = "", rank: Int? = null, extra: String = "", round: Boolean = false, onClick: () -> Unit) {
+private fun Line(cover: String, title: String, sub: String = "", rank: Int? = null, extra: String = "", round: Boolean = false, onClick: () -> Unit) = Reveal {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -263,7 +506,7 @@ private fun Slide(s: JSONObject, recap: JSONObject, guess: Int?, onGuess: (Int) 
             val hours = (minutes / 60.0).roundToInt()
             val days = (minutes / 1440.0).roundToInt()
             Eyebrow("$year год в музыке")
-            Big(fmt(minutes), "${plural(minutes, "минута", "минуты", "минут")} музыки")
+            Big(minutes, "${plural(minutes, "минута", "минуты", "минут")} музыки")
             if (days >= 2) Body("Это ${fmt(days)} ${plural(days, "сутки", "суток", "суток")} без пауз.", strong = true)
             else if (hours >= 2) Body("Это ${fmt(hours)} ${plural(hours, "час", "часа", "часов")} без пауз.", strong = true)
             val tracks = s.optInt("tracks")
@@ -297,8 +540,27 @@ private fun Slide(s: JSONObject, recap: JSONObject, guess: Int?, onGuess: (Int) 
                     val right = guess != null && i == answer
                     val wrong = guess == i && i != answer
                     val shape = RoundedCornerShape(14.dp)
-                    Box(
-                        Modifier.fillMaxWidth().padding(bottom = 10.dp).clip(shape)
+                    val pulse = remember { Animatable(1f) }
+                    val shake = remember { Animatable(0f) }
+                    LaunchedEffect(right, wrong) {
+                        if (right) {
+                            pulse.animateTo(1.04f, tween(220))
+                            pulse.animateTo(1f, tween(380))
+                        }
+                        if (wrong) repeat(2) {
+                            shake.animateTo(-6f, tween(60))
+                            shake.animateTo(6f, tween(90))
+                            shake.animateTo(0f, tween(60))
+                        }
+                    }
+                    Reveal { Box(
+                        Modifier.fillMaxWidth().padding(bottom = 10.dp)
+                            .graphicsLayer {
+                                scaleX = pulse.value
+                                scaleY = pulse.value
+                                translationX = shake.value.dp.toPx()
+                            }
+                            .clip(shape)
                             .background(if (right) Palette.Fg else Color.Transparent)
                             .border(1.dp, if (right) Palette.Fg else Palette.Faint, shape)
                             .clickable(enabled = guess == null) { onGuess(i) }
@@ -309,7 +571,7 @@ private fun Slide(s: JSONObject, recap: JSONObject, guess: Int?, onGuess: (Int) 
                             color = if (right) Palette.Bg else if (wrong) Palette.Muted else Palette.Fg,
                             textDecoration = if (wrong) TextDecoration.LineThrough else null,
                         )
-                    }
+                    } }
                 }
             }
         }
@@ -361,8 +623,9 @@ private fun Slide(s: JSONObject, recap: JSONObject, guess: Int?, onGuess: (Int) 
             Body(s.str("text"), strong = true)
             Row(Modifier.fillMaxWidth().height(150.dp).padding(top = 24.dp), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
                 values.forEachIndexed { h, n ->
+                    val g = grow(400 + h * 30)
                     Box(
-                        Modifier.weight(1f).fillMaxHeight((n.toFloat() / max).coerceAtLeast(0.02f))
+                        Modifier.weight(1f).fillMaxHeight(((n.toFloat() / max) * g).coerceAtLeast(0.02f))
                             .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
                             .background(if (h == peak) Palette.Fg else Color(0x47FFFFFF)),
                     )
@@ -378,7 +641,7 @@ private fun Slide(s: JSONObject, recap: JSONObject, guess: Int?, onGuess: (Int) 
             val guessed = s.optInt("guessed")
             Title(s.str("title"))
             if (guessed > 0) {
-                Big(fmt(guessed), plural(guessed, "трек", "трека", "треков"))
+                Big(guessed, plural(guessed, "трек", "трека", "треков"))
                 Body("нашла «Моя волна», и они стали любимыми.", strong = true)
                 Spacer(Modifier.height(8.dp))
                 s.optJSONArray("guessed_tracks").objects().forEach { t -> Line(t.str("cover"), t.str("title"), t.str("artist")) { a.play(t) } }
@@ -390,14 +653,14 @@ private fun Slide(s: JSONObject, recap: JSONObject, guess: Int?, onGuess: (Int) 
         "discoveries" -> {
             val n = s.optInt("new_artists")
             Title(s.str("title"))
-            Big(fmt(n), "${plural(n, "исполнитель", "исполнителя", "исполнителей")} впервые")
+            Big(n, "${plural(n, "исполнитель", "исполнителя", "исполнителей")} впервые")
             Row(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                s.optJSONArray("examples").objects().forEach { ar ->
+                s.optJSONArray("examples").objects().forEach { ar -> Reveal {
                     Column(Modifier.width(92.dp).clickable { a.open("artist", ar.str("id")) }, horizontalAlignment = Alignment.CenterHorizontally) {
                         Cover(ar.str("cover"), Modifier.fillMaxWidth(), round = true)
                         Text(ar.str("name"), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
                     }
-                }
+                } }
             }
             val pioneer = s.optJSONArray("pioneer").objects()
             if (pioneer.isNotEmpty()) {
@@ -413,7 +676,7 @@ private fun Slide(s: JSONObject, recap: JSONObject, guess: Int?, onGuess: (Int) 
         "era" -> {
             Title(s.str("title"))
             if (s.has("year")) {
-                Big("${s.optInt("year")}", "")
+                Big(s.optInt("year"), "", from = s.optInt("year") - 40, plain = true)
                 Body("Половина вашей музыки вышла раньше этого года, половина — позже.", strong = true)
             }
             val decades = s.optJSONArray("decades").objects()
@@ -421,8 +684,9 @@ private fun Slide(s: JSONObject, recap: JSONObject, guess: Int?, onGuess: (Int) 
             decades.forEach { d ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(d.str("label"), modifier = Modifier.width(60.dp))
+                    val g = grow(600, 1000)
                     Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(Palette.Faint)) {
-                        Box(Modifier.fillMaxHeight().fillMaxWidth(d.optDouble("share").toFloat().coerceIn(0f, 1f)).background(Palette.Fg))
+                        Box(Modifier.fillMaxHeight().fillMaxWidth(d.optDouble("share").toFloat().coerceIn(0f, 1f) * g).background(Palette.Fg))
                     }
                     Text(pct(d.optDouble("share")), color = Palette.Muted, modifier = Modifier.width(44.dp))
                 }
@@ -463,7 +727,15 @@ private fun Summary(s: JSONObject, recap: JSONObject, a: RecapActions) {
         "По часам" to s.str("persona"),
     )
     val shape = RoundedCornerShape(22.dp)
-    Column(Modifier.fillMaxWidth().clip(shape).background(Color(0x0AFFFFFF)).border(1.dp, Palette.Faint, shape).padding(20.dp)) {
+    val tilt = grow(0, 1000)
+    Column(Modifier.fillMaxWidth()
+        .graphicsLayer {
+            alpha = tilt
+            rotationX = (1f - tilt) * 18f
+            translationY = (1f - tilt) * 30.dp.toPx()
+            cameraDistance = 12f * density
+        }
+        .clip(shape).background(Color(0x0AFFFFFF)).border(1.dp, Palette.Faint, shape).padding(20.dp)) {
         Eyebrow("Итоги года")
         Text(s.str("title"), fontSize = 40.sp, lineHeight = 44.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
         facts.chunked(2).forEach { pair ->
