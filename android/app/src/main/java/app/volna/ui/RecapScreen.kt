@@ -1,6 +1,11 @@
 package app.volna.ui
 
 import androidx.activity.compose.BackHandler
+import android.content.Intent
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOutCubic
@@ -189,8 +194,14 @@ fun RecapScreen(year: Int, nav: Navigator, onClose: () -> Unit) {
     // музыка карточки; под вопросом про исполнителя — прежняя: его трек выдал бы ответ
     LaunchedEffect(at, guess, musicOff, slides) {
         val s = slide ?: return@LaunchedEffect
-        if (musicOff || (s.optString("type") == "artist_quiz" && guess == null)) return@LaunchedEffect
+        if (musicOff) return@LaunchedEffect
+        val next = slides.getOrNull(at + 1)?.optJSONObject("music")
+        if (s.optString("type") == "artist_quiz" && guess == null) {
+            music.preload(s.optJSONObject("music")) // ответ зазвучит сразу
+            return@LaunchedEffect
+        }
         s.optJSONObject("music")?.let { music.play(it) }
+        music.preload(next) // трек следующей карточки — заранее
     }
     LaunchedEffect(paused, musicOff) { if (paused || musicOff) music.pause() else music.resume() }
     LaunchedEffect(muted) { music.setMuted(muted) }
@@ -712,6 +723,7 @@ private fun Slide(s: JSONObject, recap: JSONObject, guess: Int?, onGuess: (Int) 
 @Composable
 private fun Summary(s: JSONObject, recap: JSONObject, a: RecapActions) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var saved by remember { mutableStateOf<JSONObject?>(null) }
     var saving by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
@@ -770,10 +782,35 @@ private fun Summary(s: JSONObject, recap: JSONObject, a: RecapActions) {
                 }
             }
         }
+        Pill("Поделиться", VIcons.Share) {
+            scope.launch {
+                note = try {
+                    shareCard(context, a.year)
+                    ""
+                } catch (e: IOException) {
+                    e.message ?: "Сервис VaginaWave недоступен"
+                }
+            }
+        }
         Pill("Смотреть снова", VIcons.Sync) { a.again() }
     }
     val size = recap.optInt("playlist_size")
     Body(note.ifEmpty { "В плейлисте — ${fmt(size)} самых частых ${plural(size, "трек", "трека", "треков")} года." }, strong = note.isNotEmpty())
+}
+
+/** Скачать карточку итогов в кэш и открыть системное «Поделиться»: мессенджеры, сторис, галерея. */
+private suspend fun shareCard(context: android.content.Context, year: Int) {
+    val png = VolnaPlayer.api.recapCard(year)
+    val file = withContext(Dispatchers.IO) {
+        File(context.cacheDir, "share").apply { mkdirs() }.resolve("itogi-$year.png").apply { writeBytes(png) }
+    }
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("image/png")
+        .putExtra(Intent.EXTRA_STREAM, uri)
+        .putExtra(Intent.EXTRA_TEXT, "Мои итоги $year в VaginaWave")
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    context.startActivity(Intent.createChooser(send, "Поделиться итогами").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
 @OptIn(ExperimentalLayoutApi::class)

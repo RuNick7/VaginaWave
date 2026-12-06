@@ -35,6 +35,8 @@ class RecapMusic(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val decks: List<ExoPlayer>
     private val fades = arrayOfNulls<Job>(2)
+    private val loaded = arrayOf("", "") // какой трек загружен в каждый плеер
+    private var preloadJob: Job? = null
     private var active = 0
 
     var trackId = ""
@@ -77,17 +79,36 @@ class RecapMusic(context: Context) {
             if (!paused) start(active)
             return
         }
+        preloadJob?.cancel()
         fade(active, 0f)
         active = 1 - active
         trackId = id
         track.value = t
-        val deck = decks[active]
+        if (loaded[active] != id) load(active, t) // иначе он уже загружен заранее
+        if (!paused) start(active)
+    }
+
+    private fun load(i: Int, t: JSONObject) {
         val seconds = t.optDouble("duration", 0.0)
         // с трети: к ней у большинства песен уже звучит припев, но не позже чем за 40 с до конца
         val startMs = if (seconds > 60) (minOf(seconds * 0.33, seconds - 40) * 1000).toLong() else 0L
-        deck.setMediaItem(MediaItem.fromUri(VolnaPlayer.api.url(stream) + "?quality=192"), startMs)
-        deck.prepare()
-        if (!paused) start(active)
+        // исходный файл, без перекодирования: Navidrome отдаёт его сразу и с любого места, а копию
+        // в 192 кбит/с перекодировал на лету, и переход к трети ждал ffmpeg
+        decks[i].setMediaItem(MediaItem.fromUri(VolnaPlayer.api.url(t.optString("stream")) + "?quality=original"), startMs)
+        decks[i].prepare()
+        loaded[i] = t.optString("id")
+    }
+
+    /** Заранее загрузить трек следующей карточки во второй плеер: переход начнётся без ожидания. */
+    fun preload(t: JSONObject?) {
+        preloadJob?.cancel()
+        val id = t?.optString("id").orEmpty()
+        if (t == null || id.isEmpty() || id == trackId || t.optString("stream").isEmpty()) return
+        preloadJob = scope.launch {
+            delay(1500) // второй плеер как раз дозатихнет
+            val idle = 1 - active
+            if (id != trackId && loaded[idle] != id) load(idle, t)
+        }
     }
 
     private fun start(i: Int) {
@@ -121,6 +142,7 @@ class RecapMusic(context: Context) {
 
     /** Тишина: затихаем и забываем трек — следующий play() начнёт заново. */
     fun stop() {
+        preloadJob?.cancel()
         fade(0, 0f, 600)
         fade(1, 0f, 600)
         trackId = ""

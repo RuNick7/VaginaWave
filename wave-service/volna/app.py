@@ -1519,14 +1519,41 @@ def create_app(settings: Settings | None = None, deps: Deps | None = None) -> Fa
         mine, _ = listens_for(sp, *year_bounds(year))
         return {"year": year, "plays": len(mine), "need": MIN_PLAYS, "enough": len(mine) >= MIN_PLAYS}
 
-    @app.get("/api/recap/{year}")
-    def recap(year: int, sp: Space = Depends(current_space)) -> dict:
+    def recap_of(sp: Space, year: int) -> dict:
         mine, everyone = listens_for(sp, *recap_or_404(year))
         try:
             index = index_or_503(sp)  # обложки, лайки и треки для «Волна угадала»
         except HTTPException:
             index = None  # Navidrome не отвечает: итоги и без обложек из библиотеки
         return Recap(year, sp.user, mine, everyone, sp.store.events(), index).build()
+
+    @app.get("/api/recap/{year}")
+    def recap(year: int, sp: Space = Depends(current_space)) -> dict:
+        return recap_of(sp, year)
+
+    @app.get("/api/recap/{year}/card.png")
+    def recap_card(year: int, sp: Space = Depends(current_space)) -> Response:
+        """Итоги одной картинкой 1080×1920 — поделиться в мессенджере или в сторис."""
+        from .share_card import render
+
+        data = recap_of(sp, year)
+        if not data.get("enough"):
+            raise HTTPException(404, "Для итогов пока мало музыки")
+        summary = next(s for s in data["slides"] if s["type"] == "summary")
+        cover_id = summary["artist"].get("cover", "").removeprefix("/api/cover/")
+        cover = None
+        if cover_id:
+            try:
+                media = sp.deps.library.cover(cover_id, size=600)
+                try:
+                    cover = b"".join(media.body) if media.status == 200 else None
+                finally:
+                    media.close()
+            except Exception:  # noqa: BLE001 — без обложки карточка всё равно соберётся
+                log.warning("Обложка для карточки итогов не загрузилась", exc_info=True)
+        png = render(data, cover, f"{sp.user}:{year}")
+        return Response(png, media_type="image/png", headers={
+            "Content-Disposition": f'inline; filename="itogi-{year}.png"', "Cache-Control": "private, max-age=300"})
 
     @app.post("/api/recap/{year}/playlist")
     def recap_playlist(year: int, sp: Space = Depends(current_space)) -> dict:

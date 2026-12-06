@@ -1,7 +1,7 @@
 // Итоги года: карточки, которые листаются как истории. Сервис присылает список карточек
 // (type и данные, даты уже подписаны), здесь — как их показать. Незнакомые карточки пропускаем:
 // сервис может быть новее страницы.
-import { get, post } from "./api.js";
+import { get, post, rel } from "./api.js";
 import { cover, h, icon, plural, prefs, savePrefs, toast } from "./dom.js";
 import { empty, loading } from "./components.js";
 import { RecapMusic } from "./recap-music.js";
@@ -211,9 +211,14 @@ export function setupRecap(box, ctx) {
   /** Музыка карточки. Под вопросом про исполнителя играет прежняя — его трек выдал бы ответ. */
   function soundtrack(force = false) {
     const s = slides[at];
-    if (!s || musicOff || (s.type === "artist_quiz" && guess === null)) return;
+    if (!s || musicOff) return;
+    // что зазвучит следующим, загружаем заранее: ответ на вопрос или следующая карточка
+    const quiz = s.type === "artist_quiz" && guess === null;
+    music.preload(quiz ? s.music : slides[at + 1]?.music);
+    if (quiz) return;
     if (s.music) music.play(s.music);
     else if (force && music.track) music.play(music.track);
+    music.preload(slides[at + 1]?.music);
   }
 
   /** Полоска текущей карточки заполняется за её время; заполнилась — дальше. */
@@ -429,7 +434,7 @@ export function setupRecap(box, ctx) {
 
     summary: (s) => {
       const fact = (label, value) => value && h("div", { class: "recap__fact" }, h("span", {}, label), h("b", {}, value));
-      const save = h("button", { class: "btn btn--primary", type: "button" }, icon("playlist"), `Сохранить «${slides.playlist.name}»`);
+      const save = h("button", { class: "btn", type: "button" }, icon("playlist"), `Сохранить «${slides.playlist.name}»`);
       save.addEventListener("click", async () => {
         if (save.dataset.id) return openPage("playlist", save.dataset.id);
         save.disabled = true;
@@ -444,6 +449,31 @@ export function setupRecap(box, ctx) {
           save.disabled = false;
         }
       });
+      // картинку для «Поделиться» готовим сразу: iPhone открывает меню «Поделиться», только если
+      // это происходит прямо в нажатии, без ожидания сети
+      const card = fetch(rel(`/api/recap/${year}/card.png`)).then((r) => (r.ok ? r.blob() : null)).catch(() => null);
+      const share = h("button", { class: "btn btn--primary", type: "button" }, icon("share"), "Поделиться");
+      share.addEventListener("click", async () => {
+        const blob = await card;
+        if (!blob) return toast("Карточка не собралась, попробуйте позже");
+        const file = new File([blob], `itogi-${year}.png`, { type: "image/png" });
+        try {
+          if (navigator.canShare?.({ files: [file] })) {
+            await navigator.share({ files: [file], title: `Мои итоги ${year}` });
+            return;
+          }
+        } catch (error) {
+          if (error.name === "AbortError") return; // передумали
+        }
+        // поделиться файлом браузер не умеет: сохраним картинку
+        const url = URL.createObjectURL(blob);
+        const link = h("a", { href: url, download: file.name, hidden: true });
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+        toast("Карточка итогов сохранена");
+      });
       return [
         h("div", { class: "recap__card" },
           h("p", { class: "recap__eyebrow" }, "Итоги года"),
@@ -457,6 +487,7 @@ export function setupRecap(box, ctx) {
             fact("Эпоха", s.era_year ? String(s.era_year) : ""),
             fact("По часам", s.persona))),
         h("div", { class: "recap__actions" },
+          share,
           save,
           h("button", { class: "btn", type: "button", onClick: () => { guess = null; go(0); } }, icon("sync"), "Смотреть снова")),
         text(`В плейлисте — ${fmt(slides.playlist.size)} самых частых треков года.`),

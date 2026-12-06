@@ -253,6 +253,14 @@ class VolnaApi(val prefs: Prefs) {
     suspend fun recap(year: Int): JSONObject = get("/api/recap/$year")
     suspend fun saveRecapPlaylist(year: Int): JSONObject = post("/api/recap/$year/playlist")
 
+    /** Итоги одной картинкой 1080×1920 (PNG) — для «Поделиться». */
+    suspend fun recapCard(year: Int): ByteArray = withContext(Dispatchers.IO) {
+        client.newCall(Request.Builder().url("$base/api/recap/$year/card.png").build()).execute().use { response ->
+            if (!response.isSuccessful) throw ApiException(response.code, "Карточка не собралась: ошибка ${response.code}")
+            response.body.bytes()
+        }
+    }
+
     // --- профили ---
 
     suspend fun profiles(): JSONObject = get("/api/profiles")
