@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Что FileProvider отдаёт установщику: только скачанные обновления -->
+<!-- Что FileProvider отдаёт другим приложениям: скачанные обновления (установщику) и карточку итогов
+     года (в «Поделиться») -->
 <paths>
     <cache-path name="updates" path="updates/" />
+    <cache-path name="share" path="share/" />
 </paths>

@@ -5,12 +5,18 @@
 import { rel } from "./api.js";
 
 const FADE = 1.2; // секунд на переход между треками
-const QUALITY = "192"; // итогам хватит, зато стартует быстрее
+// исходный файл, без перекодирования: Navidrome отдаёт его сразу и с любого места. Копия в 192 кбит/с
+// перекодировалась на лету, и переход к трети трека ждал, пока ffmpeg до неё дойдёт (1–7 с), а на
+// части треков обрывался ошибкой «invalid argument»
+const QUALITY = "original";
+const PRELOAD_DELAY = FADE * 1000 + 300; // вторая дорожка как раз дозатихла
 
 export class RecapMusic {
   constructor() {
     this.decks = [new Audio(), new Audio()];
     for (const a of this.decks) a.preload = "auto";
+    this.loaded = ["", ""]; // какой трек загружен в каждую дорожку
+    this.preloadTimer = null;
     this.active = 0;
     this.trackId = "";
     this.track = null;
@@ -59,21 +65,37 @@ export class RecapMusic {
       if (!this.paused) this.start(this.active);
       return;
     }
+    clearTimeout(this.preloadTimer);
     const old = this.active;
     const next = 1 - old;
-    const a = this.decks[next];
     this.fade(old, 0);
     this.trackId = track.id;
     this.track = track;
     this.active = next;
+    if (this.loaded[next] !== track.id) this.load(next, track); // иначе он уже загружен заранее
+    if (!this.paused) this.start(next);
+    this.onState();
+  }
+
+  load(i, track) {
+    const a = this.decks[i];
+    this.loaded[i] = track.id;
     a.src = `${rel(track.stream)}?quality=${QUALITY}`;
     a.addEventListener("loadedmetadata", () => {
       const d = a.duration || track.duration || 0;
-      // с середины: у большинства песен к трети уже звучит припев, но не позже, чем за 40 с до конца
+      // с трети: у большинства песен там уже звучит припев, но не позже, чем за 40 с до конца
       if (d > 60) a.currentTime = Math.min(d * 0.33, d - 40);
     }, { once: true });
-    if (!this.paused) this.start(next);
-    this.onState();
+  }
+
+  /** Заранее загрузить трек следующей карточки во вторую дорожку: переход начнётся без ожидания. */
+  preload(track) {
+    clearTimeout(this.preloadTimer);
+    if (!track?.stream || track.id === this.trackId) return;
+    this.preloadTimer = setTimeout(() => {
+      const idle = 1 - this.active;
+      if (track.id !== this.trackId && this.loaded[idle] !== track.id) this.load(idle, track);
+    }, PRELOAD_DELAY);
   }
 
   start(i) {
@@ -118,6 +140,7 @@ export class RecapMusic {
 
   /** Тишина: затихаем и забываем трек — следующий play() начнёт заново. */
   stop() {
+    clearTimeout(this.preloadTimer);
     this.fade(0, 0);
     this.fade(1, 0);
     this.trackId = "";

@@ -7,6 +7,12 @@
 
 Без базы Navidrome остаются свои события «дослушал»: тогда видно только то, что играло в
 VaginaWave, и только у текущего пользователя.
+
+Файлы переезжают: Lidarr при импорте переносит альбом из soulseek/ и explo/ в lidarr/ под другим
+именем, и Navidrome заводит новую запись, а старую помечает пропавшей (missing). Прослушивания
+остаются на старой записи — её не проиграть. Поэтому прослушивание пропавшего файла переносим на
+живую копию: того же PID, иначе с тем же названием у того же исполнителя (с точностью до
+пунктуации — «You_re The Reason» = «You're The Reason»). Не нашлась — Listen.missing.
 """
 
 from __future__ import annotations
@@ -23,11 +29,10 @@ from .store import Event
 
 log = logging.getLogger(__name__)
 
-QUERY = """
-SELECT s.submission_time, u.user_name, m.id, m.title, COALESCE(a.name, m.artist), m.artist_id,
-       m.album, m.album_id, m.duration,
-       CASE WHEN m.original_year > 0 THEN m.original_year ELSE m.year END,
-       COALESCE(m.genre, '')
+TRACK = """m.id, m.title, COALESCE(a.name, m.artist), m.artist_id, m.album, m.album_id, m.duration,
+       CASE WHEN m.original_year > 0 THEN m.original_year ELSE m.year END, COALESCE(m.genre, '')"""
+QUERY = f"""
+SELECT s.submission_time, u.user_name, {TRACK}, m.missing
 FROM scrobbles s
 JOIN media_file m ON m.id = s.media_file_id
 JOIN user u ON u.id = s.user_id
@@ -35,6 +40,12 @@ LEFT JOIN artist a ON a.id = m.artist_id
 WHERE s.submission_time >= ? AND s.submission_time < ?
 ORDER BY s.submission_time
 """
+TRACKS = f"SELECT {TRACK} FROM media_file m LEFT JOIN artist a ON a.id = m.artist_id WHERE m.id IN ({{marks}})"
+CHUNK = 500
+
+
+def title_key(title: str) -> str:
+    return "".join(c for c in (title or "").casefold() if c.isalnum())
 
 
 @dataclass(frozen=True)
@@ -50,6 +61,7 @@ class Listen:
     duration: float = 0.0
     year: int = 0
     genre: str = ""
+    missing: bool = False  # файла больше нет, и живой копии не нашлось: не проиграть
 
     @classmethod
     def of(cls, ts: float, user: str, t: Track) -> "Listen":
@@ -94,13 +106,24 @@ class NavidromeHistory:
         db = self._connect()
         try:
             rows = db.execute(QUERY, (since, until)).fetchall()
+            lost = sorted({r[2] for r in rows if r[-1]})
+            copies = live_copies(db, lost) if lost else {}
+            tracks = {}
+            ids = sorted(set(copies.values()))
+            for i in range(0, len(ids), CHUNK):
+                part = ids[i : i + CHUNK]
+                tracks.update({t[0]: t for t in db.execute(TRACKS.format(marks=",".join("?" * len(part))), part)})
         finally:
             db.close()
-        return [
-            Listen(float(ts), user or "", track_id, title or "", artist or "", artist_id or "", album or "",
-                   album_id or "", float(duration or 0), int(year or 0), genre or "")
-            for ts, user, track_id, title, artist, artist_id, album, album_id, duration, year, genre in rows
-        ]
+        out = []
+        for ts, user, *track, missing in rows:
+            copy = tracks.get(copies.get(track[0], ""))
+            if copy is not None:
+                track, missing = list(copy), 0
+            track_id, title, artist, artist_id, album, album_id, duration, year, genre = track
+            out.append(Listen(float(ts), user or "", track_id, title or "", artist or "", artist_id or "", album or "",
+                              album_id or "", float(duration or 0), int(year or 0), genre or "", bool(missing)))
+        return out
 
     def users(self) -> list[tuple[str, str]]:
         """Аккаунты Navidrome: логин и отображаемое имя."""
@@ -109,6 +132,33 @@ class NavidromeHistory:
             return [(login, name or login) for login, name in db.execute("SELECT user_name, name FROM user ORDER BY user_name")]
         finally:
             db.close()
+
+
+def live_copies(db: sqlite3.Connection, ids: list[str]) -> dict[str, str]:
+    """Пропавший файл → живая копия: того же PID, иначе того же названия и исполнителя (лучше —
+    с того же альбома), иначе у того же исполнителя с тем же названием без пунктуации."""
+    out: dict[str, str] = {}
+    for i in range(0, len(ids), CHUNK):
+        part = ids[i : i + CHUNK]
+        marks = ",".join("?" * len(part))
+        for mid, title, artist, album, pid, artist_id in db.execute(
+            f"SELECT id, title, artist, album, pid, artist_id FROM media_file WHERE id IN ({marks})", part
+        ):
+            hit = db.execute("SELECT id FROM media_file WHERE pid = ? AND missing = 0 LIMIT 1", (pid,)).fetchone() if pid else None
+            if hit:
+                out[mid] = hit[0]
+                continue
+            same = [c for c in db.execute("SELECT id, artist, album FROM media_file WHERE title = ? AND missing = 0", (title,))
+                    if (c[1] or "").casefold() == (artist or "").casefold()]
+            if not same and artist_id:
+                key = title_key(title)
+                same = [(c[0], c[1], c[2]) for c in db.execute(
+                    "SELECT id, artist, album, title FROM media_file WHERE artist_id = ? AND missing = 0", (artist_id,))
+                    if key and title_key(c[3]) == key]
+            if same:
+                same.sort(key=lambda c: (c[2] or "").casefold() != (album or "").casefold())
+                out[mid] = same[0][0]
+    return out
 
 
 def event_listens(events: list[Event], songs: dict[str, Track], user: str) -> list[Listen]:

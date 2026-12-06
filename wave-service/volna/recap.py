@@ -191,7 +191,7 @@ class Recap:
 
     def soundtrack(self, pred, avoid: set[str] = frozenset()) -> dict | None:
         """Самый частый трек года среди прослушиваний под pred; уже звучавшие — только если других нет."""
-        counts = Counter(l.track_id for l in self.listens if pred(l))
+        counts = Counter(l.track_id for l in self.listens if pred(l) and not l.missing)
         if not counts:
             return None
         ranked = counts.most_common()
@@ -199,7 +199,16 @@ class Recap:
         return self.track(self.last[track_id], plays)
 
     def music(self, s: dict, used: set[str] = frozenset()) -> dict | None:
-        """Что играет под карточкой. Под вопросом про исполнителя трек звучит только после ответа:
+        """Что играет под карточкой. Файла, который пропал и живой копии не имеет, не проиграть —
+        тогда звучит самый частый трек года, который ещё не играл."""
+        pick = self.pick_music(s, used)
+        lost = {l.track_id for l in self.listens if l.missing}
+        if pick is None or pick["id"] in lost:  # без музыки карточка не остаётся
+            pick = self.soundtrack(lambda l: True, used)
+        return pick
+
+    def pick_music(self, s: dict, used: set[str]) -> dict | None:
+        """Трек под карточку. Под вопросом про исполнителя он звучит только после ответа:
         клиент включает его, когда ответ показан."""
         kind = s["type"]
         of_artist = lambda a: lambda l: artist_key(l) == (a.get("id") or a.get("name", "").casefold())  # noqa: E731
@@ -209,8 +218,8 @@ class Recap:
             ranked = [i for i, _ in self.by_track.most_common(6)][1:] or [self.by_track.most_common(1)[0][0]]
             pick = next((i for i in ranked if i not in used), ranked[0])
             return self.track(self.last[pick], self.by_track[pick])
-        if kind == "artist_quiz":
-            return s["artist"]["top_track"]
+        if kind == "artist_quiz":  # любимый трек исполнителя года — из тех, что играют
+            return self.soundtrack(of_artist(s["artist"]))
         if kind == "top_artists":
             items = s["items"]
             return self.soundtrack(of_artist(items[1] if len(items) > 1 else items[0]), used)

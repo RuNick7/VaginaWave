@@ -75,8 +75,18 @@ def test_recap_cards(year_of_anna):
     assert s["top_artists"]["music"]["id"] == "t3"  # второй исполнитель — Hauschka
     assert s["clock"]["music"]["id"] in ("t1", "t2") and s["era"]["music"]["id"] in ("t1", "t2")
     assert s["discoveries"]["music"]["id"] == "t3"  # Hauschka Анна включила первой
+
     assert s["summary"]["artist"]["name"] == "Скриптонит" and s["summary"]["persona"] == "Вы полуночник"
     assert recap["playlist_name"] == "Мой 2026" and recap["playlist_size"] == 4
+
+
+def test_lost_files_never_play_under_cards(year_of_anna):
+    lost = [Listen(l.ts, l.user, l.track_id, l.title, l.artist, l.artist_id, l.album, l.album_id, l.duration, l.year,
+                   l.genre, missing=l.track_id == "t1") for l in year_of_anna]
+    recap = Recap(YEAR, "anna", lost, None, [], None).build()
+    music = {x["type"]: x["music"]["id"] for x in recap["slides"]}  # музыка есть у каждой карточки
+    assert "t1" not in music.values()
+    assert music["artist_quiz"] == "t2"  # исполнитель года тот же — другой его трек
 
 
 def test_too_few_plays():
@@ -117,20 +127,27 @@ def test_navidrome_history_reads_scrobbles(tmp_path):
         CREATE TABLE user (id TEXT, user_name TEXT);
         CREATE TABLE artist (id TEXT, name TEXT);
         CREATE TABLE media_file (id TEXT, title TEXT, artist TEXT, artist_id TEXT, album TEXT, album_id TEXT,
-                                 duration REAL, year INT, original_year INT, genre TEXT);
+                                 duration REAL, year INT, original_year INT, genre TEXT, missing INT DEFAULT 0, pid TEXT);
         CREATE TABLE scrobbles (id INTEGER PRIMARY KEY, media_file_id TEXT, user_id TEXT, submission_time INT);
         INSERT INTO user VALUES ('u1', 'Anna');
         INSERT INTO artist VALUES ('ar1', 'Скриптонит');
-        INSERT INTO media_file VALUES ('m1', 'Положение', 'Скриптонит, Andy Panda', 'ar1', 'Праздник', 'al1', 215.5, 2023, 2017, 'Hip-Hop');
+        INSERT INTO media_file VALUES ('m1', 'Положение', 'Скриптонит, Andy Panda', 'ar1', 'Праздник', 'al1', 215.5, 2023, 2017, 'Hip-Hop', 0, 'p1');
         INSERT INTO scrobbles (media_file_id, user_id, submission_time) VALUES ('m1', 'u1', 1790000000), ('m1', 'u1', 1700000000);
+        -- Lidarr перенёс файл: старая запись пропала, живая копия — с другим id и PID
+        INSERT INTO media_file VALUES ('old', 'You_re The Reason', 'Franz Ferdinand', 'ar2', 'Soulseek', 'al9', 200, 2005, 0, '', 1, 'p-old');
+        INSERT INTO media_file VALUES ('new', 'You''re the Reason', 'Franz Ferdinand', 'ar2', 'You Could Have It', 'al2', 201, 2005, 0, '', 0, 'p-new');
+        INSERT INTO media_file VALUES ('gone', 'Lost', 'Nobody', 'ar3', 'X', 'al3', 100, 2000, 0, '', 1, 'p-gone');
+        INSERT INTO scrobbles (media_file_id, user_id, submission_time) VALUES ('old', 'u1', 1790000100), ('gone', 'u1', 1790000200);
     """)
     db.commit()
     db.close()
     history = NavidromeHistory(path)
     assert history.available() and not NavidromeHistory(tmp_path / "nope.db").available()
     rows = history.listens(1750000000)
-    assert len(rows) == 1
+    assert len(rows) == 3
     assert rows[0].artist == "Скриптонит" and rows[0].year == 2017 and rows[0].user == "Anna"
+    assert rows[1].track_id == "new" and rows[1].album == "You Could Have It" and not rows[1].missing
+    assert rows[2].track_id == "gone" and rows[2].missing
 
 
 def test_recap_api_from_wave_events(tmp_path):
@@ -154,3 +171,10 @@ def test_recap_api_from_wave_events(tmp_path):
     assert again["updated"] and again["id"] == saved["id"]
     names = [p["title"] for p in client.get("/api/library/playlists").json()["items"]]
     assert names.count(f"Мой {year}") == 1
+
+    # итоги одной картинкой, как сторис
+    card = client.get(f"/api/recap/{year}/card.png")
+    assert card.status_code == 200 and card.headers["content-type"] == "image/png"
+    from PIL import Image
+    import io
+    assert Image.open(io.BytesIO(card.content)).size == (1080, 1920)
