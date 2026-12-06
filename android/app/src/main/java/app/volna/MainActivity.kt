@@ -174,7 +174,7 @@ private fun VolnaRoot() {
     val nav = remember { Navigator() }
     val holder = rememberSaveableStateHolder()
     val kept = remember { mutableSetOf<String>() }
-    val alive = nav.stack.mapIndexed { i, screen -> "$i:$screen" }
+    val alive = nav.alive // открытые экраны всех вкладок: их прокрутка и поля переживают смену вкладки
     LaunchedEffect(alive) { // экраны, снятые со стека, забываем
         kept += alive
         kept.filter { it !in alive }.forEach {
@@ -214,7 +214,7 @@ private fun VolnaRoot() {
             Box(Modifier.weight(1f)) {
                 // у каждого экрана в стеке своё сохранённое состояние: «назад» возвращает прокрутку,
                 // фильтры и поиск такими, какими их оставили
-                holder.SaveableStateProvider("${nav.stack.lastIndex}:${nav.current}") { when (val screen = nav.current) {
+                holder.SaveableStateProvider(nav.currentKey) { when (val screen = nav.current) {
                     Screen.Home -> HomeScreen(nav, onMore = { actionsFor = it }, onTune = { tuneOpen = true })
                     Screen.Search -> SearchScreen(nav) { actionsFor = it }
                     Screen.Library -> LibraryScreen(nav)
